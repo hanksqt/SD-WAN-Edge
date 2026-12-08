@@ -1,0 +1,114 @@
+{
+  "classes": {
+    "bulk": {
+      "mark": 768,
+      "table": 130
+    },
+    "default": {
+      "mark": 1024,
+      "table": 140
+    },
+    "interactive": {
+      "mark": 512,
+      "table": 120
+    },
+    "voice": {
+      "mark": 256,
+      "table": 110
+    }
+  },
+  "controller": {
+    "ca": "/etc/swanctl/x509ca/sdwan-ca.crt",
+    "cache": "/var/lib/sdwan/policy.json",
+    "cert": "/etc/swanctl/x509/br1.crt",
+    "key": "/etc/swanctl/private/br1.key",
+    "poll_s": 10,
+    "url": "https://ctl.sdwan.test:8443/v1/policy/br1"
+  },
+  "decision": {
+    "interval_ms": 1000,
+    "preempt_hold_s": 30,
+    "violation_evals": 3,
+    "warmup_s": 3
+  },
+  "decision_log": "/var/log/sdwan/decisions.jsonl",
+  "metrics": {
+    "host": "0.0.0.0",
+    "port": 9101
+  },
+  "peers": {
+    "hub": {
+      "prefixes": [
+        "10.0.0.0/16",
+        "10.2.0.0/16"
+      ],
+      "tunnels": {
+        "inet": {
+          "dev": "vti-inet",
+          "ike": "hub-inet",
+          "key": 12,
+          "local": "10.255.12.2",
+          "remote": "10.255.12.1"
+        },
+        "mpls": {
+          "dev": "vti-mpls",
+          "ike": "hub-mpls",
+          "key": 11,
+          "local": "10.255.11.2",
+          "remote": "10.255.11.1"
+        }
+      }
+    }
+  },
+  "policy": {
+    "classes": {
+      "bulk": {
+        "prefer": [
+          "inet",
+          "mpls"
+        ],
+        "sla": {}
+      },
+      "default": {
+        "prefer": [
+          "inet",
+          "mpls"
+        ],
+        "sla": {}
+      },
+      "interactive": {
+        "prefer": [
+          "mpls",
+          "inet"
+        ],
+        "sla": {
+          "max_loss_pct": 3,
+          "max_rtt_ms": 300
+        }
+      },
+      "voice": {
+        "prefer": [
+          "mpls",
+          "inet"
+        ],
+        "sla": {
+          "max_jitter_ms": 30,
+          "max_loss_pct": 1,
+          "max_rtt_ms": 150
+        }
+      }
+    },
+    "site": "br1",
+    "version": "cff62cd70e29"
+  },
+  "probe": {
+    "down_after": 5,
+    "interval_ms": 200,
+    "port": 4790,
+    "timeout_ms": 1000,
+    "tos": 192,
+    "window": 25
+  },
+  "role": "branch",
+  "site": "br1"
+}

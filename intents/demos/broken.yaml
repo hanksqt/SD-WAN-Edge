@@ -1,0 +1,125 @@
+# Demo for B03 and the controller lint guard: intent.yaml with a duplicate mark
+# (interactive reuses voice's 0x100). `sdwan lint` rejects it, and the controller keeps the last good policy.
+# The whole SD-WAN in one file.
+#   `sdwan render` turns it into every edge's bootstrap config (offline ZTP).
+#   The controller serves the policy part (sla_classes and app_classes) to the
+#   edge agents at run time, so a change here reaches every edge without a redeploy.
+version: 1
+
+transports:
+  mpls:
+    index: 1                      # VTI key = site index * 10 + transport index
+    underlay: 198.51.100.0/24     # TEST-NET-2, RFC 5737
+    encap: esp                    # plain ESP, IP protocol 50
+    cost: high
+    isp: {node: isp-a, ports: {hub: eth1, br1: eth2, br2: eth3}}
+    baseline: {delay_ms: 4, jitter_ms: 1}      # per ISP hop, each direction
+  inet:
+    index: 2
+    underlay: 203.0.113.0/24      # TEST-NET-3, RFC 5737
+    encap: udp                    # ESP in UDP 4500 (strongSwan encap = yes)
+    cost: low
+    isp: {node: isp-b, ports: {hub: eth1, br1: eth2, br2: eth3}}
+    baseline: {delay_ms: 10, jitter_ms: 3}
+
+sites:
+  hub:
+    index: 0
+    role: hub
+    identity: hub.sdwan.test
+    summary: 10.0.0.0/16
+    lans:
+      - {name: eth1, address: 10.0.10.1/24, zone: servers}
+      - {name: eth4, address: 10.0.20.1/24, zone: mgmt}
+    wan:
+      mpls: {interface: eth2, address: 198.51.100.2/30, gateway: 198.51.100.1, shape_mbps: 100}
+      inet: {interface: eth3, address: 203.0.113.2/30, gateway: 203.0.113.1, shape_mbps: 200}
+  br1:
+    index: 1
+    role: branch
+    identity: br1.sdwan.test
+    summary: 10.1.0.0/16
+    trunk: eth1
+    lans:
+      - {name: eth1.10, vlan: 10, address: 10.1.10.1/24, zone: data}
+      - {name: eth1.20, vlan: 20, address: 10.1.20.1/24, zone: voice}
+    wan:
+      mpls: {interface: eth2, address: 198.51.100.6/30, gateway: 198.51.100.5, shape_mbps: 20}
+      inet: {interface: eth3, address: 203.0.113.6/30, gateway: 203.0.113.5, shape_mbps: 50}
+  br2:
+    index: 2
+    role: branch
+    identity: br2.sdwan.test
+    summary: 10.2.0.0/16
+    trunk: eth1
+    lans:
+      - {name: eth1.10, vlan: 10, address: 10.2.10.1/24, zone: data}
+      - {name: eth1.20, vlan: 20, address: 10.2.20.1/24, zone: voice}
+    wan:
+      mpls: {interface: eth2, address: 198.51.100.10/30, gateway: 198.51.100.9, shape_mbps: 20}
+      inet: {interface: eth3, address: 203.0.113.10/30, gateway: 203.0.113.9, shape_mbps: 50}
+
+overlay:
+  tunnel_net: 10.255.0.0/16       # one /30 per tunnel: 10.255.<key>.0/30, hub .1, branch .2
+  mtu: 1400
+  fail_closed: 10.0.0.0/8         # blackholed on every edge: overlay space never leaves in clear text
+  probe: {port: 4790, interval_ms: 200, timeout_ms: 1000, window: 25, down_after: 5}
+  decision: {interval_ms: 1000, violation_evals: 3, preempt_hold_s: 30, warmup_s: 3}
+
+ike:
+  proposals: aes256gcm16-prfsha384-ecp384
+  esp_proposals: aes256gcm16-ecp384      # the ecp384 here is the PFS group, used on rekey only
+  dpd_delay: 5s
+  ike_rekey: 4h
+  child_rekey: 1h
+  replay_window: 1024
+
+sla_classes:
+  realtime: {max_rtt_ms: 150, max_jitter_ms: 30, max_loss_pct: 1}
+  business: {max_rtt_ms: 300, max_loss_pct: 3}
+  best-effort: {}
+
+# Order matters: the first class whose match fits a packet wins. `default` must be last.
+app_classes:
+  voice:
+    mark: 0x100
+    table: 110
+    dscp: ef
+    sla: realtime
+    prefer: [mpls, inet]
+    match: {zones: [voice], udp_ports: [5004]}
+  interactive:
+    mark: 0x100
+    table: 120
+    dscp: af21
+    sla: business
+    prefer: [mpls, inet]
+    match: {tcp_ports: [80, 443]}
+  bulk:
+    mark: 0x300
+    table: 130
+    dscp: cs1
+    sla: best-effort
+    prefer: [inet, mpls]
+    match: {tcp_ports: [5201]}
+  default:
+    mark: 0x400
+    table: 140
+    dscp: cs0
+    sla: best-effort
+    prefer: [inet, mpls]
+    match: {}
+
+# WAN egress queues, in percent of each WAN's shape_mbps. Matched on the OUTER
+# header's DSCP (strongSwan copies inner to outer, copy_dscp = out).
+qos:
+  voice:       {classid: 10, prio: 0, rate_pct: 30, ceil_pct: 30, dscp: [ef, cs6], leaf: pfifo}
+  interactive: {classid: 20, prio: 1, rate_pct: 30, ceil_pct: 100, dscp: [af21], leaf: fq_codel}
+  bulk:        {classid: 30, prio: 2, rate_pct: 10, ceil_pct: 100, dscp: [cs1], leaf: fq_codel}
+  default:     {classid: 40, prio: 1, rate_pct: 30, ceil_pct: 100, dscp: [], leaf: fq_codel}
+
+controller:
+  name: ctl.sdwan.test
+  address: 10.0.20.10
+  port: 8443
+  poll_s: 10

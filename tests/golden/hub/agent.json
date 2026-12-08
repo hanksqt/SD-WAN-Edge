@@ -1,0 +1,134 @@
+{
+  "classes": {
+    "bulk": {
+      "mark": 768,
+      "table": 130
+    },
+    "default": {
+      "mark": 1024,
+      "table": 140
+    },
+    "interactive": {
+      "mark": 512,
+      "table": 120
+    },
+    "voice": {
+      "mark": 256,
+      "table": 110
+    }
+  },
+  "controller": {
+    "ca": "/etc/swanctl/x509ca/sdwan-ca.crt",
+    "cache": "/var/lib/sdwan/policy.json",
+    "cert": "/etc/swanctl/x509/hub.crt",
+    "key": "/etc/swanctl/private/hub.key",
+    "poll_s": 10,
+    "url": "https://ctl.sdwan.test:8443/v1/policy/hub"
+  },
+  "decision": {
+    "interval_ms": 1000,
+    "preempt_hold_s": 30,
+    "violation_evals": 3,
+    "warmup_s": 3
+  },
+  "decision_log": "/var/log/sdwan/decisions.jsonl",
+  "metrics": {
+    "host": "0.0.0.0",
+    "port": 9101
+  },
+  "peers": {
+    "br1": {
+      "prefixes": [
+        "10.1.0.0/16"
+      ],
+      "tunnels": {
+        "inet": {
+          "dev": "vti-br1-inet",
+          "ike": "br1-inet",
+          "key": 12,
+          "local": "10.255.12.1",
+          "remote": "10.255.12.2"
+        },
+        "mpls": {
+          "dev": "vti-br1-mpls",
+          "ike": "br1-mpls",
+          "key": 11,
+          "local": "10.255.11.1",
+          "remote": "10.255.11.2"
+        }
+      }
+    },
+    "br2": {
+      "prefixes": [
+        "10.2.0.0/16"
+      ],
+      "tunnels": {
+        "inet": {
+          "dev": "vti-br2-inet",
+          "ike": "br2-inet",
+          "key": 22,
+          "local": "10.255.22.1",
+          "remote": "10.255.22.2"
+        },
+        "mpls": {
+          "dev": "vti-br2-mpls",
+          "ike": "br2-mpls",
+          "key": 21,
+          "local": "10.255.21.1",
+          "remote": "10.255.21.2"
+        }
+      }
+    }
+  },
+  "policy": {
+    "classes": {
+      "bulk": {
+        "prefer": [
+          "inet",
+          "mpls"
+        ],
+        "sla": {}
+      },
+      "default": {
+        "prefer": [
+          "inet",
+          "mpls"
+        ],
+        "sla": {}
+      },
+      "interactive": {
+        "prefer": [
+          "mpls",
+          "inet"
+        ],
+        "sla": {
+          "max_loss_pct": 3,
+          "max_rtt_ms": 300
+        }
+      },
+      "voice": {
+        "prefer": [
+          "mpls",
+          "inet"
+        ],
+        "sla": {
+          "max_jitter_ms": 30,
+          "max_loss_pct": 1,
+          "max_rtt_ms": 150
+        }
+      }
+    },
+    "site": "hub",
+    "version": "cff62cd70e29"
+  },
+  "probe": {
+    "down_after": 5,
+    "interval_ms": 200,
+    "port": 4790,
+    "timeout_ms": 1000,
+    "tos": 192,
+    "window": 25
+  },
+  "role": "hub",
+  "site": "hub"
+}

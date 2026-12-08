@@ -40,6 +40,16 @@ jobs:
       - name: Unit tests
         run: pytest --cov=sdwan --cov-report=term-missing
 
+      - name: The intent renders to the committed golden files
+        run: |
+          sdwan render -o /tmp/render
+          diff -ru tests/golden /tmp/render
+
+      - name: Demo intents behave
+        run: |
+          sdwan lint --intent intents/demos/voice-prefers-inet.yaml
+          if sdwan lint --intent intents/demos/broken.yaml; then exit 1; fi
+
   # Shell scripts and the PKI: shellcheck, then build, stage, revoke for real.
   scripts:
     name: scripts and PKI
@@ -58,6 +68,7 @@ jobs:
 
       - name: shellcheck (repo scripts and rendered scripts)
         run: |
+          sdwan render -o build
           shopt -s nullglob
           shellcheck -e SC1091 scripts/*.sh spike/*.sh lab/*.sh lab/nodes/*/start.sh build/*/*.sh
 

@@ -7,7 +7,10 @@ Commands that aren't built yet print "not implemented" and exit 2.
 from __future__ import annotations
 
 import argparse
+import json
 import sys
+
+from .intent import Intent, IntentError, load
 
 DEFAULT_INTENT = "intents/intent.yaml"
 CHECKS = ["underlay", "ike", "overlay", "classes"]
@@ -21,9 +24,57 @@ def _not_implemented(args: argparse.Namespace) -> int:
     return 2
 
 
-def _leaf(sub, name: str, help_: str, path: str, parents=()) -> argparse.ArgumentParser:
+def _load(path: str) -> Intent | None:
+    """The linted intent, or None after printing every problem to stderr."""
+    try:
+        return load(path)
+    except IntentError as exc:
+        for p in exc.problems:
+            print(f"{path}: {p}", file=sys.stderr)
+        return None
+
+
+def cmd_lint(args: argparse.Namespace) -> int:
+    it = _load(args.intent)
+    if it is None:
+        return 3
+    tunnels = sum(len(it.tunnels(b)) for b in it.branches)
+    print(f"{args.intent}: ok, {len(it.sites)} sites, {tunnels} tunnels, policy {it.policy()['version']}")
+    return 0
+
+
+def cmd_render(args: argparse.Namespace) -> int:
+    from .render import render_all  # Jinja2 is only needed here, not on the edges
+
+    it = _load(args.intent)
+    if it is None:
+        return 3
+    try:
+        written = render_all(it, args.output)
+    except OSError as exc:
+        print(f"sdwan render: {exc}", file=sys.stderr)
+        return 2
+    print(f"rendered {len(written)} files for {', '.join(it.sites)} into {args.output}/")
+    return 0
+
+
+def cmd_policy(args: argparse.Namespace) -> int:
+    it = _load(args.intent)
+    if it is None:
+        return 3
+    if args.site is not None and args.site not in it.sites:
+        print(f"sdwan policy: unknown site {args.site}", file=sys.stderr)
+        return 3
+    policy = it.policy() if args.site is None else it.policy_for(args.site)
+    print(json.dumps(policy, indent=2, sort_keys=True))
+    return 0
+
+
+def _leaf(
+    sub, name: str, help_: str, path: str, parents=(), func=_not_implemented
+) -> argparse.ArgumentParser:
     p = sub.add_parser(name, help=help_, description=help_, parents=list(parents))
-    p.set_defaults(func=_not_implemented, cmd_path=path)
+    p.set_defaults(func=func, cmd_path=path)
     return p
 
 
@@ -38,14 +89,14 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="sdwan", description="SD-WAN edge lab tooling.")
     sub = parser.add_subparsers(dest="cmd", metavar="COMMAND", required=True)
 
-    p = _leaf(sub, "lint", "lint an intent file", "lint")
+    p = _leaf(sub, "lint", "lint an intent file", "lint", func=cmd_lint)
     _intent_arg(p)
 
-    p = _leaf(sub, "render", "render every edge's bootstrap files", "render")
+    p = _leaf(sub, "render", "render every edge's bootstrap files", "render", func=cmd_render)
     _intent_arg(p)
     p.add_argument("-o", "--output", default="build", metavar="DIR", help="output directory")
 
-    p = _leaf(sub, "policy", "print the policy the controller serves", "policy")
+    p = _leaf(sub, "policy", "print the policy the controller serves", "policy", func=cmd_policy)
     _intent_arg(p)
     p.add_argument("--site", help="one site (default: every site)")
 

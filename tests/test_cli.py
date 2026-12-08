@@ -1,12 +1,17 @@
 """The CLI surface from PROJECT_SPEC.md section 3.3: every command answers --help,
 arguments parse with the documented defaults, and unbuilt commands exit 2."""
 
+import json
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 
 from sdwan.cli import build_parser, main
+
+REPO = Path(__file__).resolve().parent.parent
+INTENT = str(REPO / "intents" / "intent.yaml")
 
 COMMANDS = [
     [],
@@ -33,9 +38,6 @@ COMMANDS = [
 # One valid invocation per command that isn't built yet. Each phase removes the
 # commands it implements from this list.
 NOT_BUILT = [
-    ["lint"],
-    ["render"],
-    ["policy"],
     ["agent", "--config", "agent.json"],
     ["controller", "--intent", "i.yaml", "--ca", "ca", "--cert", "c", "--key", "k"],
     ["voip", "send", "--dst", "10.0.10.10", "--stream", "1"],
@@ -121,3 +123,58 @@ def test_python_m_sdwan():
     r = subprocess.run([sys.executable, "-m", "sdwan", "--help"], capture_output=True, text=True, check=False)
     assert r.returncode == 0
     assert "usage: sdwan" in r.stdout
+
+
+# ---- lint, render, policy ----------------------------------------------------------
+def test_lint_ok(capsys):
+    assert main(["lint", "--intent", INTENT]) == 0
+    assert "ok, 3 sites, 4 tunnels, policy cff62cd70e29" in capsys.readouterr().out
+
+
+def test_lint_broken_demo_exits_3(capsys):
+    assert main(["lint", "--intent", str(REPO / "intents/demos/broken.yaml")]) == 3
+    assert "app_classes: marks must be unique" in capsys.readouterr().err
+
+
+def test_lint_prints_every_problem(tmp_path, capsys):
+    bad = tmp_path / "bad.yaml"
+    text = Path(INTENT).read_text().replace("version: 1", "version: 2").replace("mark: 0x200", "mark: 0x100")
+    bad.write_text(text)
+    assert main(["lint", "--intent", str(bad)]) == 3
+    err = capsys.readouterr().err.splitlines()
+    assert err == [f"{bad}: version: must be 1", f"{bad}: app_classes: marks must be unique"]
+
+
+def test_lint_missing_file_exits_3(tmp_path, capsys):
+    assert main(["lint", "--intent", str(tmp_path / "none.yaml")]) == 3
+    assert "can't read" in capsys.readouterr().err
+
+
+def test_render(tmp_path, capsys):
+    assert main(["render", "--intent", INTENT, "-o", str(tmp_path)]) == 0
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["br1", "br2", "hub"]
+    assert "rendered 15 files" in capsys.readouterr().out
+
+
+def test_render_refuses_a_broken_intent(tmp_path):
+    assert main(["render", "--intent", str(REPO / "intents/demos/broken.yaml"), "-o", str(tmp_path)]) == 3
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_render_unwritable_output_exits_2(tmp_path):
+    blocker = tmp_path / "file"
+    blocker.write_text("")
+    assert main(["render", "--intent", INTENT, "-o", str(blocker)]) == 2
+
+
+def test_policy(capsys):
+    assert main(["policy", "--intent", INTENT]) == 0
+    p = json.loads(capsys.readouterr().out)
+    assert p["version"] == "cff62cd70e29" and "site" not in p
+    assert main(["policy", "--intent", INTENT, "--site", "br1"]) == 0
+    assert json.loads(capsys.readouterr().out)["site"] == "br1"
+
+
+def test_policy_unknown_site_exits_3(capsys):
+    assert main(["policy", "--intent", INTENT, "--site", "br9"]) == 3
+    assert "unknown site br9" in capsys.readouterr().err

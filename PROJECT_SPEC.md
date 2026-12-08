@@ -1819,7 +1819,8 @@ Lint rules (`sdwan lint` exits 3 and prints every problem, not just the first):
 10. The last app class is `default`, and its match is empty. Marks are unique and each is one of 0x100 to 0xf00 in steps of 0x100. Tables are unique, 1 to 252 (253 to 255 are the kernel's default, main and local). DSCP names are known. `sla` names an SLA class. `prefer` lists every transport exactly once. Match keys are only `zones`, `udp_ports`, `tcp_ports`, and zones exist.
 11. QoS has one queue per app class, unique class IDs, `rate_pct` adds up to 100 or less, `ceil_pct` at least `rate_pct`, leaf is `pfifo` or `fq_codel`, DSCP names known.
 12. The controller's address is on one of the hub's LANs.
-13. YAML that doesn't parse is a lint error, not a crash.
+13. YAML that doesn't parse is a lint error, not a crash. So is a duplicate key (PyYAML would silently keep the last one).
+14. Shape and safety checks run before the rules above, and if they fail the value rules don't run: every required key is there, no unknown keys, the right types, and every name that ends up in a file path, interface name, nft chain or shell script matches a strict pattern (sites, transports, zones and SLA classes `[a-z][a-z0-9-]*`, app classes `[a-z][a-z0-9_]*`, interfaces `[A-Za-z0-9][A-Za-z0-9_.-]*`). Also: ports 1 to 65535, VLANs 1 to 4094 and only with a trunk, MTU 576 to 9000, probe and decision values positive (`warmup_s` may be 0) and `down_after` no larger than `window`, QoS class IDs 2 to 99 (1:1 is the root class) and `prio` 0 to 7, `tunnel_net` overlaps no summary, only the last app class may have an empty match, and DSCP values are unique across app classes (the hub classifies transit traffic by DSCP).
 
 Render rules:
 
