@@ -1,0 +1,47 @@
+# OpenSSL config for the SD-WAN lab CA. One self-signed root signs every device
+# certificate directly (one tier keeps IKE simple: peers only need the root).
+# Paths are relative to $ENV::PKI_OUT, so nothing here is machine specific.
+
+[ default ]
+out = $ENV::PKI_OUT
+
+[ ca_sdwan ]
+dir               = $out/ca
+database          = $dir/index.txt
+serial            = $dir/serial
+crlnumber         = $dir/crlnumber
+new_certs_dir     = $dir/newcerts
+certificate       = $out/sdwan-ca.crt
+private_key       = $out/private/sdwan-ca.key
+default_md        = sha256
+default_days      = 365
+default_crl_days  = 7
+policy            = policy_any
+unique_subject    = no
+copy_extensions   = none
+
+[ policy_any ]
+commonName        = supplied
+organizationName  = optional
+
+[ req ]
+distinguished_name = req_dn
+prompt             = no
+
+[ req_dn ]
+CN = placeholder
+
+[ ext_root ]
+basicConstraints       = critical, CA:true, pathlen:0
+keyUsage               = critical, keyCertSign, cRLSign
+subjectKeyIdentifier   = hash
+
+# Edge routers and the controller. serverAuth + clientAuth because the same
+# identity is used for IKE and for mutual TLS to the controller.
+[ ext_device ]
+basicConstraints       = critical, CA:false
+keyUsage               = critical, digitalSignature
+extendedKeyUsage       = serverAuth, clientAuth
+subjectKeyIdentifier   = hash
+authorityKeyIdentifier = keyid:always
+subjectAltName         = $ENV::SAN

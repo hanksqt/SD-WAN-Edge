@@ -60,3 +60,12 @@ jobs:
         run: |
           shopt -s nullglob
           shellcheck -e SC1091 scripts/*.sh spike/*.sh lab/*.sh lab/nodes/*/start.sh build/*/*.sh
+
+      - name: Build, stage and check the PKI
+        run: |
+          bash scripts/build_pki.sh
+          bash scripts/stage_pki.sh
+          bash scripts/check_pki.sh
+
+      - name: PKI and controller tests
+        run: pytest -m openssl
