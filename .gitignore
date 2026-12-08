@@ -9,3 +9,4 @@ pki/out/
 build/
 reports/*
 !reports/.gitkeep
+CLAUDE.md

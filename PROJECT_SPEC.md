@@ -504,12 +504,12 @@ Every scenario lives in `verify/scenarios.yaml` (phase 8) and runs in CI. Break 
 ```
 SD-WAN-Edge/
 ├── README.md
-├── CLAUDE.md
+├── CLAUDE.md                        # local only, gitignored
 ├── PROJECT_SPEC.md                  # this file
 ├── LICENSE                          # MIT
 ├── Makefile
 ├── pyproject.toml
-├── .gitignore                       # pki/out/, build/, reports/*, .venv/, __pycache__/, *.egg-info/
+├── .gitignore                       # pki/out/, build/, reports/*, .venv/, __pycache__/, *.egg-info/, CLAUDE.md
 ├── .dockerignore                    # pki/out, build, .venv, reports, .git
 ├── sdwan.clab.yml                   # Containerlab topology (phase 5)
 ├── .github/workflows/
@@ -1010,6 +1010,7 @@ pki/out/
 build/
 reports/*
 !reports/.gitkeep
+CLAUDE.md
 ```
 
 6. `.dockerignore`:
@@ -1023,10 +1024,10 @@ reports
 **/__pycache__
 ```
 
-7. `.github/workflows/ci.yml` (section 5.3, only the steps that can pass in phase 1, see the note there), `CLAUDE.md` (section 7), a stub `README.md`, `LICENSE` (MIT).
+7. `.github/workflows/ci.yml` (section 5.3, only the steps that can pass in phase 1, see the note there), `CLAUDE.md` (section 7, local only: gitignored, never committed), a stub `README.md`, `LICENSE` (MIT).
 8. `tests/test_cli.py`: `sdwan <cmd> --help` exits 0 for every subcommand and sub-subcommand.
 
-Files: `pyproject.toml`, `Makefile`, `.gitignore`, `.dockerignore`, `sdwan/__init__.py`, `sdwan/__main__.py`, `sdwan/cli.py`, `tests/test_cli.py`, `.github/workflows/ci.yml`, `README.md`, `CLAUDE.md`, `LICENSE`.
+Files: `pyproject.toml`, `Makefile`, `.gitignore`, `.dockerignore`, `sdwan/__init__.py`, `sdwan/__main__.py`, `sdwan/cli.py`, `tests/test_cli.py`, `.github/workflows/ci.yml`, `README.md`, `LICENSE`. `CLAUDE.md` stays local.
 
 Commands: `make venv && make lint && make test`
 
@@ -4091,7 +4092,7 @@ Use these after the build, and replace every `[ ]` with your real number.
 2. Wrote the path selection with hysteresis and a preempt hold-down, so voice moved off a dead link in [ ] s and off a 10% loss link in [ ] s without flapping, and DSCP-based HTB queues kept voice under [ ]% loss on a saturated link.
 3. Turned one YAML intent file into each edge's IPsec, policy routing, nftables and QoS config (golden tested), with a controller that pushes policy over mutual TLS and edges that keep forwarding when it's down.
 
-## 7. CLAUDE.md (put this file at the repo root)
+## 7. CLAUDE.md (put this file at the repo root, gitignored: it stays local and is never committed)
 
 ```markdown
 # CLAUDE.md
