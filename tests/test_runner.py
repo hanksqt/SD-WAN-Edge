@@ -9,6 +9,7 @@ from fakelab import INTENT, REPO, TOPOLOGY, FakeLab
 
 from sdwan import cli as top
 from sdwan.cli import main
+from sdwan.intent import IntentError
 from sdwan.labctl import cli as labcli
 from sdwan.labctl import lab as labmod
 from sdwan.labctl import report
@@ -92,8 +93,8 @@ class RunnerLab(FakeLab):
     def qos(self, mode, sites):
         self.act("qos", mode, tuple(sites))
 
-    def push_intent(self, path):
-        self.act("push_intent", str(path))
+    def push_intent(self, path, lint=True):
+        self.act("push_intent", str(path), *(() if lint else ("unlinted",)))
 
     def docker(self, cmd, node):
         self.act("docker", cmd, node)
@@ -370,8 +371,12 @@ def test_a_pushed_intent_is_replaced_by_the_default_at_the_next_reset(lab, clock
     sc1 = one({"push_intent": "intents/demos/voice-prefers-inet.yaml"})
     sc2 = one({"push_intent": "intents/intent.yaml"}, id="T2")
     runner(lab, clock).run([sc1, sc2])
-    pushes = [a[2] for a in lab.actions if a[1] == "push_intent"]
-    assert pushes == ["intents/demos/voice-prefers-inet.yaml", str(DEFAULT_INTENT), "intents/intent.yaml"]
+    pushes = [a[2:] for a in lab.actions if a[1] == "push_intent"]
+    assert pushes == [
+        ("intents/demos/voice-prefers-inet.yaml", "unlinted"),  # a step: the controller does the linting
+        (str(DEFAULT_INTENT),),  # the reset
+        ("intents/intent.yaml", "unlinted"),
+    ]
 
 
 def test_restore_after_the_run_republishes_the_default(lab, clock):
@@ -732,3 +737,13 @@ def test_cli_scenarios_unknown_only_exits_3(cli_lab, capsys):
     cli_lab(RunnerLab(Clock()), "scenarios:\n  - {id: X1, title: x, group: core, steps: [{sleep: 1}]}\n")
     assert main(["lab", "scenarios", "--only", "X1,X2"]) == 3
     assert "unknown scenario X2" in capsys.readouterr().err
+
+
+def test_publish_intent_lints_unless_told_not_to(tmp_path):
+    broken = REPO / "intents" / "demos" / "broken.yaml"
+    with pytest.raises(IntentError, match="marks must be unique"):
+        labmod.publish_intent(broken, tmp_path)
+    assert not (tmp_path / "intent.yaml").exists()
+    assert labmod.publish_intent(broken, tmp_path, lint=False) is None
+    assert (tmp_path / "intent.yaml").read_bytes() == broken.read_bytes()
+    assert labmod.publish_intent(DEFAULT_INTENT, tmp_path).policy()["version"] == "cff62cd70e29"

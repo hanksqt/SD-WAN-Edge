@@ -7,6 +7,7 @@ runner, clocks and decision-log writer, so tests drive them with windows filled 
 
 from __future__ import annotations
 
+import http.client
 import json
 import logging
 import signal
@@ -20,7 +21,7 @@ from pathlib import Path
 from .decide import ClassState, Sla, decide
 from .ike import list_sas
 from .metrics import serve
-from .policy import PolicyStore
+from .policy import PolicyStore, client_context, fetch
 from .probe import ProbeTracker, run_prober, run_responder
 from .routes import RouteError, RouteProgrammer
 from .stats import ProbeWindow
@@ -57,6 +58,8 @@ class Agent:
         wall: Callable[[], float] = time.time,
         write_log: Callable[[str], None] | None = None,
         store: PolicyStore | None = None,
+        fetch_policy: Callable = fetch,
+        tls: Callable = client_context,
     ):
         """Raises KeyError for a config missing a key and ValueError for a bad bootstrap policy."""
         self.cfg, self.clock, self.wall = cfg, clock, wall
@@ -95,6 +98,9 @@ class Agent:
         self.switches = dict.fromkeys(keys, 0)
         self.ike: dict = {}
         self.controller_ok = False
+        self._ctl_logged: bool | None = None  # reachability last logged: None before the first poll
+        self.etag: str | None = None
+        self._fetch, self._tls = fetch_policy, tls
         self.started = clock()
         self._lock = threading.Lock()
 
@@ -192,6 +198,42 @@ class Agent:
         with self._lock:
             self.ike = sas
 
+    def poll_controller(self) -> None:
+        """One policy poll (phase 10). Any HTTP answer means the controller is reachable; only
+        a valid 200 changes the policy. Connection, TLS and timeout errors keep the current one
+        (W44: the controller isn't in the forwarding path)."""
+        c = self.cfg["controller"]
+        try:
+            ctx = self._tls(c["ca"], c["cert"], c["key"])  # rebuilt every poll: certs can be re-staged
+            status, body, etag = self._fetch(c["url"], ctx, self.etag)
+        except (OSError, http.client.HTTPException) as exc:  # ssl.SSLError and URLError are OSErrors
+            self._reachable(False, f"controller unreachable, keeping policy {self.store.version}: {exc}")
+            return
+        self._reachable(True, "controller reachable")
+        if status == 304:
+            return
+        if status != 200:
+            log.warning("controller answered HTTP %d", status)
+            return
+        try:
+            body = json.loads(body)
+        except ValueError:
+            body = None
+        before = self.store.version
+        if self.store.offer(body):
+            self.etag = etag
+            if self.store.version != before:
+                log.info("policy %s from the controller (was %s)", self.store.version, before)
+        else:
+            log.warning("controller policy rejected, keeping %s: %s", before, self.store.last_error)
+
+    def _reachable(self, ok: bool, msg: str) -> None:
+        """Set controller_ok, logging only when it changes (polls run every 10 s)."""
+        self.controller_ok = ok
+        if self._ctl_logged is not ok:
+            (log.info if ok else log.warning)(msg)
+            self._ctl_logged = ok
+
     # ---- Threads ------------------------------------------------------------------------
     def run(self, stop: threading.Event) -> None:
         """Probers, the responder, the IKE poller and the metrics server, then the decision
@@ -203,6 +245,7 @@ class Agent:
             args = (tracker, tc["local"], tc["remote"], p["port"], p["interval_ms"], p["tos"], stop)
             threads.append(threading.Thread(target=run_prober, args=args, name=f"probe-{peer}-{t}"))
         threads.append(threading.Thread(target=self._ike_loop, args=(stop,), name="ike"))
+        threads.append(threading.Thread(target=self._controller_loop, args=(stop,), name="controller"))
         server = serve(m["host"], m["port"], self.snapshot)
         for th in threads:
             th.daemon = True
@@ -229,6 +272,14 @@ class Agent:
                 stop.wait(max(0.0, min(FAST_POLL_S, next_full - self.clock())))
         finally:
             server.shutdown()
+
+    def _controller_loop(self, stop: threading.Event) -> None:
+        while not stop.is_set():
+            try:
+                self.poll_controller()
+            except Exception:  # never let the poller die: the edge would stop hearing about policy
+                log.exception("policy poll failed")
+            stop.wait(self.cfg["controller"]["poll_s"])
 
     def _ike_loop(self, stop: threading.Event) -> None:
         while not stop.is_set():

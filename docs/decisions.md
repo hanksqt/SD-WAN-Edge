@@ -132,3 +132,13 @@ I didn't want to loosen the limit, so the agent now runs a down-only round every
 Recovery (S09) took 36 to 37 s, a bit more than the spec's 30 to 36. The losses take up to 6 s to leave the window (5 s of window plus the last lost probe's timeout), then the 30 s hold-down, then up to a second to the next round.
 
 At boot the first decision often puts voice and interactive on inet with `initial:no_compliant_path`. The probers start before IKE has finished, so the first window has a few losses and nothing meets voice's 1% loss SLA. About 35 s later the preempt rule moves them back to mpls. I left it: nothing is dropped, and the runner's reset waits up to 45 s for every class to be on its preferred path. Waiting for the tunnels before probing would hide a real problem if a tunnel never came up.
+
+## Phase 10: the controller (2026-12-08)
+
+The controller code from the spec worked as written. The tests run it over real mutual TLS with the phase 2 PKI, using the agent's own client: 200 with the ETag, 304, 403 for another site's policy, no client certificate refused, br2 refused after `revoke.sh br2` while br1 still works (no restart), and broken YAML and a lint error both leave the last good policy. ctl.sdwan.test resolves to 127.0.0.1 inside the test, so the hostname check stays on.
+
+B03 couldn't pass as the spec wrote it. Its step 7 pushes `intents/demos/broken.yaml` to show the controller keeps the last good policy, but the `push_intent` step was defined as "the same as `make push`", which lints first and refuses that file. The scenario never reached the controller. Now the runner's `push_intent` copies the file as it is, and `make push` and `sdwan lab push-intent` still lint. The controller's log shows it working: `intent rejected, keeping the previous policy: app_classes: marks must be unique`.
+
+B04's times depend on where the edge's 10 s poll is when the intent lands: 2.6 and 8.1 s in two runs. The spec said "about 11 s", which is the worst case, not the typical one.
+
+At boot every branch's first policy poll fails with "No route to host", because it runs before the tunnel is up. The next one, 10 s later, succeeds. The agent now logs reachability when it changes, so that first failure shows up in `docker logs` once instead of never.

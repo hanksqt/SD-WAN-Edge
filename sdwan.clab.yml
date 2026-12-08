@@ -147,7 +147,7 @@ topology:
         - build/pki/ctl:/lab/pki:ro
         - build/ctl:/lab/ctl:ro
       env:
-        LAB_CONTROLLER: "0"
+        LAB_CONTROLLER: "1"
       cmd: bash /lab/node/start.sh
 
   links:

@@ -33,6 +33,7 @@ My workspace can't create network namespaces or load IPsec state, so nothing tha
 | VoIP stream statistics and MOS | Tested | Loss, longest gap, duplicates, latency, jitter; MOS values checked |
 | strongSwan option names and defaults | Checked against the docs | The `swanctl.conf(5)`, `strongswan.conf(5)` and `swanctl(8)` man pages from Ubuntu 24.04's strongSwan 5.9.13 packages, and strongSwan's route-based VPN page. Which plugin ships in which package was read from the `.deb` files |
 | WSL kernel features (VTI, ESP, AES-GCM, IFB, netem, HTB, u32, VLAN, nftables) | Checked | Microsoft's WSL 6.6.107.1 kernel config, then the build workstation's running 6.18.58.1 kernel (`/proc/config.gz` and `modules.dep`): every module in W1 is there as a loadable module, nft `exthdr`, `rt` and `objref` are built in, still no XFRM interfaces and no ChaCha20-Poly1305 |
+| Phase 10 controller: B03 and B04 pass; the controller tests run over real mutual TLS with the phase 2 PKI, revocation included | Tested | `make scenarios GROUP=break ONLY=B03,B04`, `pytest -m openssl` |
 | Phase 9 agent: S04 and S06 to S12 pass; failover 1.83 to 2.24 s, brownout 4.88 and 4.98 s, preempt 35.96 and 36.97 s | Tested | `make scenarios ONLY=S04,S06,S07,S08,S09,S10,S11,S12` on the build workstation |
 | Phase 8 VoIP tool and runner: S01, S02, S03, S05 and S06's route checks, a 30 s stream at 0% loss, 8.2 ms, MOS 4.4 | Tested | `make scenarios ONLY=S01,S02,S03,S05` on the build workstation |
 | Phase 5 and 6 base checks: underlay, ike, overlay | Tested | `sdwan lab check underlay`, `ike` and `overlay` all PASS on the build workstation, both transports, both branches |
@@ -468,7 +469,7 @@ These are the details that decide whether this lab takes 100 hours or 200. Each 
 **Agent behaviour**
 
 42. **W42. Hysteresis is what makes this usable.** Without it, a 10% loss link that flaps every 2 seconds would bounce voice back and forth forever. Three non-compliant evaluations to leave, 30 s of continuous compliance to come back, and a 3 s warm-up after start (so an empty window doesn't blackhole everything at boot).
-43. **W43. A policy change follows the same preempt rule (seen in a simulation of the agent).** If the controller changes voice to prefer inet, voice moves on the next decision round only if inet has already been compliant for 30 s. If inet just recovered, it waits for the hold-down. B04 expects about 11 s (10 s poll plus 1 s round) because inet has been healthy the whole time.
+43. **W43. A policy change follows the same preempt rule (seen in a simulation of the agent).** If the controller changes voice to prefer inet, voice moves on the next decision round only if inet has already been compliant for 30 s. If inet just recovered, it waits for the hold-down. B04 expects 0 to 11 s (wherever the 10 s poll cycle happens to be, plus the 1 s round) because inet has been healthy the whole time. Measured: 2.6 and 8.1 s for the policy, 3.1 and 8.1 s for the steer.
 44. **W44. The controller is not in the forwarding path.** Edges cache the last good policy on disk and keep steering if the controller is down (B03). The controller lints every intent file before serving it and keeps the last good policy if the new file is broken (checked with broken YAML and with a duplicate mark).
 45. **W45. One-way latency is only real because every container shares one kernel clock.** The VoIP receiver subtracts the sender's timestamp from its own. On two real machines you'd need PTP or tight NTP. WSL's clock drifting after sleep doesn't matter for latency here (same clock on both sides), but it does matter for certificate validity, so preflight checks it.
 
@@ -2732,7 +2733,7 @@ A `Lab` class that every step goes through, so tests can swap in a `FakeLab`:
 | `counter` | `node, name, max` | the nftables named counter's packets are at most `max` |
 | `wait_log` | `node, file, regex, timeout` | a line written after the scenario started matches |
 | `wait_policy` | `site`, `version` and/or `controller_ok`, `timeout`, optional `record` | `/state` policy matches |
-| `push_intent` | a path | always; sets a mark named `push_intent` |
+| `push_intent` | a path | always; sets a mark named `push_intent`. Publishes the file as it is, without linting: B03 pushes a broken intent on purpose so the controller's own lint gets tested (W44). `make push` and `sdwan lab push-intent` lint first |
 | `docker` | `cmd` (`pause` or `unpause`), `node` | always |
 | `host` | a shell command, run on the laptop from the repo root | exit 0 |
 | `sleep` | seconds | always |
@@ -3674,7 +3675,7 @@ Agent side (`poll_controller` in `main.py`):
 
 1. Every `poll_s` (10 s): build `client_context` from the edge's own IKE certificate and key (`/etc/swanctl/x509/<site>.crt`, `/etc/swanctl/private/<site>.key`), CA `/etc/swanctl/x509ca/sdwan-ca.crt`, and GET `https://ctl.sdwan.test:8443/v1/policy/<site>` with `If-None-Match` set to the last ETag.
 2. 200: `PolicyStore.offer(body)`, remember the ETag. 304: nothing changed. Any status: `controller_ok = True`.
-3. Connection error, TLS error, timeout (3 s): `controller_ok = False`, keep the current policy, log a warning.
+3. Connection error, TLS error, timeout (3 s): `controller_ok = False`, keep the current policy, log a warning. Reachability is logged when it changes (including a failure before the first success, which is normal at boot: the first poll runs before the tunnel is up), not on every poll.
 4. The hostname check stays on: `network.sh` puts `10.0.20.10 ctl.sdwan.test` in `/etc/hosts`, and the controller's certificate has `DNS:ctl.sdwan.test`.
 5. Branch agents reach ctl through a tunnel (rule 950, default class). The hub reaches it directly on eth4.
 
@@ -3686,7 +3687,7 @@ Tasks:
 
 Commands: `make redeploy wait && make scenarios GROUP=break ONLY=B03,B04`
 
-Acceptance check: B03 and B04 pass, B04 records `policy_s` under 20 and `steer_s` under 20 (expected about 11: one 10 s poll plus one 1 s round, because inet has been compliant all along, see W43).
+Acceptance check: B03 and B04 pass, B04 records `policy_s` under 20 and `steer_s` under 20 (expected 0 to 11 s: up to one 10 s poll plus one 1 s round, because inet has been compliant all along, see W43).
 
 ### Phase 11: Prometheus and Grafana (optional, 6 h)
 

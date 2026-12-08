@@ -35,12 +35,6 @@ COMMANDS = [
     ["lab", "scenarios"],
 ]
 
-# One valid invocation per command that isn't built yet. Each phase removes the
-# commands it implements from this list.
-NOT_BUILT = [
-    ["controller", "--intent", "i.yaml", "--ca", "ca", "--cert", "c", "--key", "k"],
-]
-
 
 def _id(cmd: list[str]) -> str:
     return " ".join(cmd) or "sdwan"
@@ -52,12 +46,6 @@ def test_help_exits_0(cmd, capsys):
         main([*cmd, "--help"])
     assert exc.value.code == 0
     assert "usage: sdwan" in capsys.readouterr().out
-
-
-@pytest.mark.parametrize("cmd", NOT_BUILT, ids=_id)
-def test_not_built_exits_2(cmd, capsys):
-    assert main(cmd) == 2
-    assert f"sdwan {cmd[0]}" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize(
@@ -113,7 +101,7 @@ def test_every_lab_command_takes_intent():
         ["lab", "push-intent", "intents/intent.yaml"],
         ["lab", "scenarios"],
     ]
-    for argv in built + [c for c in NOT_BUILT if c[0] == "lab"]:
+    for argv in built:
         assert p.parse_args([*argv, "--intent", "x.yaml"]).intent == "x.yaml"
 
 
@@ -176,3 +164,28 @@ def test_policy(capsys):
 def test_policy_unknown_site_exits_3(capsys):
     assert main(["policy", "--intent", INTENT, "--site", "br9"]) == 3
     assert "unknown site br9" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("listen", ["8443", "0.0.0.0:", "0.0.0.0:99999", "host:http"])
+def test_controller_bad_listen_exits_3(listen, capsys):
+    argv = ["controller", "--intent", "i.yaml", "--ca", "ca", "--cert", "c", "--key", "k", "--listen", listen]
+    assert main(argv) == 3
+    assert "--listen must be HOST:PORT" in capsys.readouterr().err
+
+
+def test_controller_missing_cert_exits_2(tmp_path, capsys):
+    argv = [
+        "controller",
+        "--intent",
+        "intents/intent.yaml",
+        "--ca",
+        str(tmp_path / "ca"),
+        "--cert",
+        str(tmp_path / "c"),
+        "--key",
+        str(tmp_path / "k"),
+        "--listen",
+        "127.0.0.1:8443",
+    ]
+    assert main(argv) == 2
+    assert "sdwan controller:" in capsys.readouterr().err

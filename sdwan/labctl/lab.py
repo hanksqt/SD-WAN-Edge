@@ -207,8 +207,8 @@ class Lab:
                 raise ValueError(f"{s} is not an edge")
             self._run(s, f"{QOS_SH} {mode}")
 
-    def push_intent(self, path: str | Path) -> None:
-        publish_intent(path, self.ctl_dir)
+    def push_intent(self, path: str | Path, lint: bool = True) -> None:
+        publish_intent(path, self.ctl_dir, lint)
 
     def docker(self, cmd: str, node: str) -> None:
         """`docker pause` or `unpause` a node."""
@@ -230,10 +230,13 @@ class Lab:
         return self.exec(node, f"tail -c +{int(offset) + 1} {shlex.quote(file)} 2>/dev/null")[1]
 
 
-def publish_intent(path: str | Path, ctl_dir: str | Path = CTL_DIR) -> Intent:
+def publish_intent(path: str | Path, ctl_dir: str | Path = CTL_DIR, lint: bool = True) -> Intent | None:
     """Lint `path` (IntentError if it's bad), then publish it to the controller atomically,
-    the same as `make push FILE=path`. Returns the linted intent."""
-    it = load(path)
+    the same as `make push FILE=path`. Returns the linted intent.
+
+    lint=False publishes the file as it is: B03 pushes a broken intent on purpose, to
+    prove the controller's own lint keeps the last good policy (W44)."""
+    it = load(path) if lint else None
     ctl_dir = Path(ctl_dir)
     ctl_dir.mkdir(parents=True, exist_ok=True)
     tmp = ctl_dir / "intent.yaml.tmp"

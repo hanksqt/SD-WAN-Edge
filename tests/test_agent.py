@@ -340,3 +340,109 @@ def test_the_decision_log_writer(tmp_path):
     agent_main.append_line(str(tmp_path / "log" / "decisions.jsonl" / "x"))(
         "{}"
     )  # a file in the way: logged, not raised
+
+
+# ---- Policy polling (phase 10) ------------------------------------------------------------
+class Controller:
+    """A fake fetch: answers from a script and records what the agent sent."""
+
+    def __init__(self, *answers):
+        self.answers, self.sent = list(answers), []
+
+    def __call__(self, url, ctx, etag):
+        self.sent.append((url, ctx, etag))
+        a = self.answers.pop(0)
+        if isinstance(a, Exception):
+            raise a
+        return a
+
+
+def polling_agent(tmp_path, *answers):
+    ctl = Controller(*answers)
+    a = Agent(
+        cfg_for("br1", tmp_path),
+        run=Runner(),
+        write_log=lambda line: None,
+        fetch_policy=ctl,
+        tls=lambda *paths: paths,
+    )
+    return a, ctl
+
+
+def body(version="ba167990388b", **change):
+    p = INTENT.policy_for("br1")
+    p["version"] = version
+    p["classes"]["voice"]["prefer"] = ["inet", "mpls"]
+    p.update(change)
+    return json.dumps(p).encode()
+
+
+def test_a_200_installs_the_policy_and_remembers_the_etag(tmp_path):
+    a, ctl = polling_agent(tmp_path, (200, body(), '"ba167990388b"'), (304, b"", '"ba167990388b"'))
+    a.poll_controller()
+    assert (a.store.version, a.store.source, a.controller_ok, a.etag) == (
+        "ba167990388b",
+        "controller",
+        True,
+        '"ba167990388b"',
+    )
+    a.poll_controller()
+    assert ctl.sent[0] == (
+        "https://ctl.sdwan.test:8443/v1/policy/br1",
+        ("/etc/swanctl/x509ca/sdwan-ca.crt", "/etc/swanctl/x509/br1.crt", "/etc/swanctl/private/br1.key"),
+        None,
+    )
+    assert ctl.sent[1][2] == '"ba167990388b"'
+    assert a.store.version == "ba167990388b"
+
+
+def test_an_unreachable_controller_keeps_the_policy(tmp_path):
+    a, _ = polling_agent(tmp_path, (200, body(), '"ba167990388b"'), OSError("timed out"), (304, b"", None))
+    a.poll_controller()
+    a.poll_controller()
+    assert (a.controller_ok, a.store.version) == (False, "ba167990388b")
+    a.poll_controller()
+    assert a.controller_ok
+
+
+@pytest.mark.parametrize("bad", [b"{not json", body(site="br2"), body(version="")])
+def test_a_bad_policy_is_rejected_but_the_controller_is_up(tmp_path, bad):
+    a, _ = polling_agent(tmp_path, (200, bad, '"x"'))
+    a.poll_controller()
+    assert (a.controller_ok, a.store.version, a.store.rejected, a.etag) == (True, "cff62cd70e29", 1, None)
+
+
+def test_an_http_error_is_reachable_but_changes_nothing(tmp_path):
+    a, _ = polling_agent(tmp_path, (403, b'{"error": "certificate does not match site"}', None))
+    a.poll_controller()
+    assert (a.controller_ok, a.store.source) == (True, "bootstrap")
+
+
+def test_a_tls_setup_failure_is_unreachable(tmp_path):
+    def tls(*paths):
+        raise FileNotFoundError(2, "No such file", paths[1])
+
+    a = Agent(cfg_for("br1", tmp_path), run=Runner(), write_log=lambda line: None, tls=tls)
+    a.controller_ok = True
+    a.poll_controller()
+    assert not a.controller_ok
+
+
+def test_reachability_is_logged_once_per_change(tmp_path, caplog):
+    a, _ = polling_agent(
+        tmp_path,
+        OSError("no route"),
+        OSError("no route"),
+        (304, b"", None),
+        (304, b"", None),
+        OSError("reset"),
+    )
+    with caplog.at_level("INFO", logger="sdwan.agent"):
+        for _ in range(5):
+            a.poll_controller()
+    msgs = [r.getMessage() for r in caplog.records]
+    assert msgs == [
+        "controller unreachable, keeping policy cff62cd70e29: no route",
+        "controller reachable",
+        "controller unreachable, keeping policy cff62cd70e29: reset",
+    ]

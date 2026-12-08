@@ -402,7 +402,7 @@ class Runner:
         self._wait(a, ctx, probe)
 
     def _push_intent(self, path, ctx):
-        self.lab.push_intent(path)
+        self.lab.push_intent(path, lint=False)  # the controller lints; B03 pushes a broken file on purpose
         self.pushed_other = Path(path).resolve() != self.intent_path.resolve()
         ctx.marks["push_intent"] = self.clock()
 

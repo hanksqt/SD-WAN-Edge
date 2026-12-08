@@ -1,7 +1,6 @@
 """The `sdwan` command line (PROJECT_SPEC.md section 3.3).
 
 Exit codes everywhere: 0 success, 1 checks failed, 2 runtime error, 3 bad input file.
-Commands that aren't built yet print "not implemented" and exit 2.
 """
 
 from __future__ import annotations
@@ -17,11 +16,6 @@ CHECKS = ["underlay", "ike", "overlay", "classes"]
 PROFILES = ["baseline", "blackout", "brownout", "lossy", "slow"]
 QOS_MODES = ["on", "fifo", "off"]
 GROUPS = ["core", "break", "slow", "all"]
-
-
-def _not_implemented(args: argparse.Namespace) -> int:
-    print(f"sdwan {args.cmd_path}: not implemented", file=sys.stderr)
-    return 2
 
 
 def _load(path: str) -> Intent | None:
@@ -95,6 +89,21 @@ def cmd_voip_recv(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_controller(args: argparse.Namespace) -> int:
+    """Serve until killed. 2 if the certificates or the port can't be loaded, 3 for a bad --listen."""
+    from . import controller
+
+    host, _, port = args.listen.rpartition(":")
+    if not host or not port.isdigit() or not 0 < int(port) < 65536:
+        print(f"sdwan controller: --listen must be HOST:PORT, not {args.listen}", file=sys.stderr)
+        return 3
+    try:
+        return controller.main(args.intent, args.ca, args.cert, args.key, args.crl, host, int(port))
+    except OSError as exc:  # ssl.SSLError is an OSError: a bad cert or key, or the port is taken
+        print(f"sdwan controller: {exc}", file=sys.stderr)
+        return 2
+
+
 def cmd_agent(args: argparse.Namespace) -> int:
     from .agent.main import run_agent
 
@@ -143,9 +152,7 @@ def _labctl(name: str):
     return run
 
 
-def _leaf(
-    sub, name: str, help_: str, path: str, parents=(), func=_not_implemented
-) -> argparse.ArgumentParser:
+def _leaf(sub, name: str, help_: str, path: str, parents=(), *, func) -> argparse.ArgumentParser:
     p = sub.add_parser(name, help=help_, description=help_, parents=list(parents))
     p.set_defaults(func=func, cmd_path=path)
     return p
@@ -176,7 +183,7 @@ def build_parser() -> argparse.ArgumentParser:
     p = _leaf(sub, "agent", "run the edge agent", "agent", func=cmd_agent)
     p.add_argument("--config", required=True, metavar="F", help="agent.json")
 
-    p = _leaf(sub, "controller", "serve per-site policy over mutual TLS", "controller")
+    p = _leaf(sub, "controller", "serve per-site policy over mutual TLS", "controller", func=cmd_controller)
     _intent_arg(p, required=True)
     p.add_argument("--ca", required=True, metavar="F", help="CA certificate")
     p.add_argument("--cert", required=True, metavar="F", help="server certificate")
