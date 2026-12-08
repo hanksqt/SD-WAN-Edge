@@ -26,6 +26,7 @@ IKE_PORTS = (500, 4500)
 METRICS_HOST = "0.0.0.0"
 METRICS_PORT = 9101
 VOIP_METRICS_PORT = 9102
+HOST_OCTET = 10  # the host on every LAN: br1-host 10.1.10.10, dc-srv 10.0.10.10, ctl 10.0.20.10
 PROBE_DSCP = "cs6"  # probes ride the priority queue, like BFD (W37)
 RULE_PREF_LOCAL = 900  # this site's own prefixes use main
 RULE_PREF_LO = 950  # locally generated overlay traffic uses the default class (W27)
@@ -602,6 +603,20 @@ class Intent:
                     )
                 )
         return out
+
+    def lan_ip(self, site: str, zone: str) -> str:
+        """The edge's own address on its LAN in `zone` (the hosts' gateway)."""
+        return str(self._lan(site, zone).ip)
+
+    def host(self, site: str, zone: str) -> str:
+        """The lab host on that LAN: its network address plus HOST_OCTET."""
+        return str(self._lan(site, zone).network.network_address + HOST_OCTET)
+
+    def _lan(self, site: str, zone: str) -> ipaddress.IPv4Interface:
+        for lan in self.site(site)["lans"]:
+            if lan["zone"] == zone:
+                return ipaddress.IPv4Interface(lan["address"])
+        raise ValueError(f"{site} has no LAN in zone {zone}")
 
     def wan_ip(self, site: str, transport: str) -> str:
         return str(ipaddress.IPv4Interface(self.site(site)["wan"][transport]["address"]).ip)

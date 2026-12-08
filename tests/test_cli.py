@@ -43,8 +43,6 @@ NOT_BUILT = [
     ["voip", "send", "--dst", "10.0.10.10", "--stream", "1"],
     ["voip", "recv"],
     ["probe", "once", "--src", "10.255.11.2", "--dst", "10.255.11.1"],
-    ["lab", "wait"],
-    ["lab", "check", "underlay"],
     ["lab", "state", "br1"],
     ["lab", "impair", "br1", "mpls", "blackout"],
     ["lab", "qos", "on"],
@@ -115,7 +113,8 @@ def test_defaults():
 
 def test_every_lab_command_takes_intent():
     p = build_parser()
-    for argv in [c for c in NOT_BUILT if c[0] == "lab"]:
+    built = [["lab", "wait"], ["lab", "check", "underlay"]]
+    for argv in built + [c for c in NOT_BUILT if c[0] == "lab"]:
         assert p.parse_args([*argv, "--intent", "x.yaml"]).intent == "x.yaml"
 
 

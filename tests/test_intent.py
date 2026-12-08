@@ -352,3 +352,11 @@ def test_lint_reports_every_problem_not_just_the_first():
 
 def test_top_level_must_be_a_mapping():
     assert lint(["a"]) == ["intent: must be a mapping"]
+
+
+def test_hosts_and_gateways(it):
+    assert it.host("hub", "servers") == "10.0.10.10"  # dc-srv
+    assert it.host("hub", "mgmt") == it.data["controller"]["address"]  # ctl
+    assert (it.host("br1", "voice"), it.lan_ip("br1", "voice")) == ("10.1.20.10", "10.1.20.1")
+    with pytest.raises(ValueError, match="hub has no LAN in zone voice"):
+        it.host("hub", "voice")

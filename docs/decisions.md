@@ -77,3 +77,11 @@ hub-mpls: #1, ESTABLISHED, IKEv2, cc5d879bc09a9868_i* 85d3828bf86217ed_r
     local  0.0.0.0/0
     remote 0.0.0.0/0
 ```
+
+## Phase 5: underlay (2026-12-08)
+
+All 9 underlay checks passed on the first deploy except one, and that one was the check, not the lab. Measured RTTs: mpls 17.9 ms from br1 and 17.7 ms from br2 (baseline 16), inet 42.2 and 44.1 ms (baseline 40).
+
+The fail-closed capture counted 1 packet on every port. tcpdump prints a bare newline on stdout when it exits, and `wc -l` counted it. Captures now count non-empty lines (`grep -c .`). To be sure the capture isn't blind, I counted ICMP on isp-a eth2 while br1 pinged the hub: 6 packets, 3 each way.
+
+Three spec checks didn't fit the lab, so I changed them. The hosts, dc-srv and ctl need a default route through their LAN gateway, so "no default route anywhere" became "none on edges and ISPs, and none via eth0 anywhere". "br1-host can't reach dc-srv" is only true before the tunnels exist, but `make check` runs the underlay group in every phase, so it became "nothing to or from 10.0.0.0/8 crosses a WAN in clear text while the hosts ping dc-srv". That holds before and after phase 6, and it's the property that actually matters. And dc-srv and ctl now read `LAB_VOIP` and `LAB_CONTROLLER`: without that, dc-srv exits as soon as the not-yet-built VoIP receiver fails.

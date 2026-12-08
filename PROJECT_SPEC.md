@@ -1803,7 +1803,8 @@ What `sdwan.intent` derives (one place only, everything else asks it):
 2. Tunnel between the hub and branch `b` over transport `t`: `key = b.index * 10 + t.index`, /30 = `tunnel_net` + `key * 256`, hub `.1`, branch `.2`. So br1 mpls is key 11, 10.255.11.0/30.
 3. VTI name: branch `vti-<t>`, hub `vti-<b>-<t>`. IKE connection and child name: branch `hub-<t>`, hub `<b>-<t>`.
 4. Peers: the hub's peers are the branches, each reaching that branch's summary. A branch has one peer, the hub, reaching the hub's summary and every other branch's summary (hub and spoke).
-5. Policy (what the controller serves): `{"classes": {<class>: {"sla": <sla class thresholds>, "prefer": [...]}}}` for every app class. Version = the first 12 hex characters of `sha256(json.dumps(body, sort_keys=True, separators=(",", ":")))`. With the intent above that's **`cff62cd70e29`**, and with `intents/demos/voice-prefers-inet.yaml` it's **`ba167990388b`**. Comments and render-only fields don't change the version. `policy_for(site)` adds `"site"`.
+5. Hosts: the lab host on every LAN is the LAN's network address plus 10 (`Intent.host(site, zone)`): br1-host 10.1.10.10 and 10.1.20.10, dc-srv 10.0.10.10, ctl 10.0.20.10. labctl takes every address from here, and node names and management IPs from `sdwan.clab.yml`.
+6. Policy (what the controller serves): `{"classes": {<class>: {"sla": <sla class thresholds>, "prefer": [...]}}}` for every app class. Version = the first 12 hex characters of `sha256(json.dumps(body, sort_keys=True, separators=(",", ":")))`. With the intent above that's **`cff62cd70e29`**, and with `intents/demos/voice-prefers-inet.yaml` it's **`ba167990388b`**. Comments and render-only fields don't change the version. `policy_for(site)` adds `"site"`.
 
 Lint rules (`sdwan lint` exits 3 and prints every problem, not just the first):
 
@@ -2347,6 +2348,8 @@ topology:
       binds:
         - lab/common.sh:/lab/common.sh:ro
         - lab/nodes/dcsrv:/lab/node:ro
+      env:
+        LAB_VOIP: "1"
       cmd: bash /lab/node/start.sh
 
     ctl:
@@ -2358,6 +2361,8 @@ topology:
         - lab/nodes/ctl:/lab/node:ro
         - build/pki/ctl:/lab/pki:ro
         - build/ctl:/lab/ctl:ro
+      env:
+        LAB_CONTROLLER: "1"
       cmd: bash /lab/node/start.sh
 
   links:
@@ -2482,6 +2487,7 @@ exec sleep infinity
 # dc-srv: the applications the branches use.
 #   TCP 80 http.server (interactive)   TCP 5201 iperf3 (bulk)   UDP 5004 VoIP receiver
 #   The receiver's results are on the management interface, TCP 9102.
+# LAB_VOIP  1 to start the VoIP receiver (phase 8+)
 set -euo pipefail
 . /lab/common.sh
 wait_ifaces eth1
@@ -2491,7 +2497,9 @@ ip route add default via 10.0.10.1 dev eth1
 mkdir -p /srv/www && echo "dc-srv" > /srv/www/index.html
 iperf3 -s -p 5201 -D
 python3 -m http.server 80 --directory /srv/www >/var/log/http.log 2>&1 &
-sdwan voip recv --port 5004 --metrics-port 9102 &
+if [ "${LAB_VOIP:-1}" = 1 ]; then
+  sdwan voip recv --port 5004 --metrics-port 9102 &
+fi
 ready
 wait -n
 ```
@@ -2501,6 +2509,7 @@ wait -n
 ```bash
 #!/bin/bash
 # ctl: the SD-WAN controller. Serves build/ctl/intent.yaml (make push) over mutual TLS.
+# LAB_CONTROLLER  1 to start the controller (phase 10+)
 set -euo pipefail
 . /lab/common.sh
 wait_ifaces eth1
@@ -2508,6 +2517,7 @@ no_default
 ip addr add 10.0.20.10/24 dev eth1 && ip link set eth1 up
 ip route add default via 10.0.20.1 dev eth1
 ready
+[ "${LAB_CONTROLLER:-1}" = 1 ] || exec sleep infinity
 exec sdwan controller --intent /lab/ctl/intent.yaml \
   --ca /lab/pki/sdwan-ca.crt --cert /lab/pki/ctl.crt --key /lab/pki/ctl.key \
   --crl /lab/pki/sdwan-ca.crl --listen 0.0.0.0:8443
@@ -2550,19 +2560,19 @@ if [ "$(jobs -p | wc -l)" -gt 0 ]; then wait -n; else exec sleep infinity; fi
 
 Tasks:
 
-1. Write the topology and every start script. Set `LAB_IPSEC`, `LAB_AGENT`, `LAB_VOIP` and `LAB_CONTROLLER` to `"0"` for now.
+1. Write the topology and every start script. Set `LAB_IPSEC`, `LAB_AGENT`, `LAB_VOIP` and `LAB_CONTROLLER` to `"0"` for now. dc-srv and ctl read their flag too, so they don't die running code that isn't built yet.
 2. Implement `sdwan/labctl/docker.py`: `node_exec(node, cmd, timeout=30) -> (rc, stdout, stderr)` runs `docker exec clab-sdwan-<node> bash -lc <cmd>`, and `node_exec_bg(node, cmd)` runs it with `docker exec -d`.
 3. Implement `sdwan lab wait`: polls `test -f /tmp/ready` on all 9 nodes until all are ready or the timeout passes (exit 1, naming the nodes that aren't ready).
 4. Implement `sdwan lab check underlay`, printing PASS/FAIL per check:
    1. Every node is ready.
-   2. No data-plane node has a default route (`ip route show default` is empty on all 9).
-   3. br1 and br2 reach the hub's mpls address (198.51.100.2) through eth2, average RTT 12 to 24 ms (baseline 16).
-   4. br1 and br2 reach the hub's inet address (203.0.113.2) through eth3, average RTT 30 to 50 ms (baseline 40).
-   5. `ip route get 203.0.113.2` on br1 says `dev eth3` (transports don't mix).
+   2. No edge or ISP has a default route, and no node has one via eth0. The hosts, dc-srv and ctl do have a default route, via their LAN gateway, which is what start.sh gives them.
+   3. br1 and br2 reach the hub's mpls address (198.51.100.2), average RTT 12 to 24 ms (baseline 16).
+   4. br1 and br2 reach the hub's inet address (203.0.113.2), average RTT 30 to 50 ms (baseline 40). The bounds are baseline minus 25%, and plus 25% or 8 ms, whichever is more; the baseline is 4 x the intent's per-port `delay_ms`.
+   5. `ip route get` for each hub WAN address on each branch names that transport's WAN interface (`dev eth2` for mpls, `dev eth3` for inet): transports don't mix.
    6. br1-host reaches 10.1.10.1 and 10.1.20.1; br2-host likewise.
-   7. `ip route get 10.0.10.10 from 10.1.20.10` on br1-host says `dev eth1.20` (W29).
-   8. `tc qdisc show dev eth2` on isp-a shows netem with 4 ms delay and 1 ms jitter, and so does `ifb-eth2`.
-   9. br1-host can't reach 10.0.10.10 (no tunnel yet, so it's dropped).
+   7. `ip route get 10.0.10.10 from 10.1.20.10` on br1-host says `dev eth1.20` (W29), and the same on br2-host.
+   8. `tc qdisc show` on every ISP port and its `ifb-` twin shows netem with that transport's baseline (12 qdiscs).
+   9. Fail closed: while each host pings 10.0.10.10, tcpdump on its ISP ports sees no packet to or from 10.0.0.0/8. In phase 5 the ping is blackholed at the edge; from phase 6 it rides a tunnel. Either way nothing crosses a WAN in clear text, so the check holds in every phase (`make check` runs it).
 5. Why the RTT numbers: a branch to hub packet crosses two ISP ports, and each port delays both directions, so the RTT is 4 x the per-port delay: 4 x 4 = 16 ms on mpls, 4 x 10 = 40 ms on inet, plus jitter.
 
 Commands: `make render deploy wait && .venv/bin/sdwan lab check underlay`

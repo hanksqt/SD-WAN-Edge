@@ -1,0 +1,163 @@
+name: sdwan
+
+# Own management range and bridge, so this lab can run next to Containerlab's
+# default (172.20.20.0/24), Routing-Lab-as-Code (172.20.21.0/24) and the PKI lab
+# (172.20.23.0/24). Every node's binds are listed in full on purpose: don't rely
+# on kind-level binds merging with node-level binds.
+mgmt:
+  network: sdwan-mgmt
+  ipv4-subnet: 172.20.24.0/24
+
+topology:
+  nodes:
+    # ---- edges -----------------------------------------------------------------
+    hub:
+      kind: linux
+      image: sdwanlab/edge:latest
+      mgmt-ipv4: 172.20.24.11
+      binds:
+        - lab/common.sh:/lab/common.sh:ro
+        - lab/nodes/edge:/lab/node:ro
+        - lab/strongswan.conf:/etc/strongswan.conf:ro
+        - build/hub:/lab/conf:ro
+        - build/pki/hub:/lab/pki:ro
+      env:
+        LAB_IFACES: eth1 eth2 eth3 eth4
+        LAB_IPSEC: "0"
+        LAB_AGENT: "0"
+      sysctls:
+        net.ipv4.ip_forward: 1
+        net.ipv4.conf.all.rp_filter: 0
+        net.ipv4.conf.default.rp_filter: 0
+      cmd: bash /lab/node/start.sh
+
+    br1:
+      kind: linux
+      image: sdwanlab/edge:latest
+      mgmt-ipv4: 172.20.24.21
+      binds:
+        - lab/common.sh:/lab/common.sh:ro
+        - lab/nodes/edge:/lab/node:ro
+        - lab/strongswan.conf:/etc/strongswan.conf:ro
+        - build/br1:/lab/conf:ro
+        - build/pki/br1:/lab/pki:ro
+      env:
+        LAB_IFACES: eth1 eth2 eth3
+        LAB_IPSEC: "0"
+        LAB_AGENT: "0"
+      sysctls:
+        net.ipv4.ip_forward: 1
+        net.ipv4.conf.all.rp_filter: 0
+        net.ipv4.conf.default.rp_filter: 0
+      cmd: bash /lab/node/start.sh
+
+    br2:
+      kind: linux
+      image: sdwanlab/edge:latest
+      mgmt-ipv4: 172.20.24.31
+      binds:
+        - lab/common.sh:/lab/common.sh:ro
+        - lab/nodes/edge:/lab/node:ro
+        - lab/strongswan.conf:/etc/strongswan.conf:ro
+        - build/br2:/lab/conf:ro
+        - build/pki/br2:/lab/pki:ro
+      env:
+        LAB_IFACES: eth1 eth2 eth3
+        LAB_IPSEC: "0"
+        LAB_AGENT: "0"
+      sysctls:
+        net.ipv4.ip_forward: 1
+        net.ipv4.conf.all.rp_filter: 0
+        net.ipv4.conf.default.rp_filter: 0
+      cmd: bash /lab/node/start.sh
+
+    # ---- underlay carriers and WAN emulators ---------------------------------------
+    isp-a:
+      kind: linux
+      image: sdwanlab/node:latest
+      mgmt-ipv4: 172.20.24.41
+      binds:
+        - lab/common.sh:/lab/common.sh:ro
+        - lab/impair.sh:/lab/impair.sh:ro
+        - lab/nodes/isp:/lab/node:ro
+      env:
+        LAB_ADDRS: eth1=198.51.100.1/30 eth2=198.51.100.5/30 eth3=198.51.100.9/30
+        LAB_DELAY: "4"
+        LAB_JITTER: "1"
+      cmd: bash /lab/node/start.sh
+
+    isp-b:
+      kind: linux
+      image: sdwanlab/node:latest
+      mgmt-ipv4: 172.20.24.42
+      binds:
+        - lab/common.sh:/lab/common.sh:ro
+        - lab/impair.sh:/lab/impair.sh:ro
+        - lab/nodes/isp:/lab/node:ro
+      env:
+        LAB_ADDRS: eth1=203.0.113.1/30 eth2=203.0.113.5/30 eth3=203.0.113.9/30
+        LAB_DELAY: "10"
+        LAB_JITTER: "3"
+      cmd: bash /lab/node/start.sh
+
+    # ---- branch LANs -------------------------------------------------------------------
+    br1-host:
+      kind: linux
+      image: sdwanlab/node:latest
+      mgmt-ipv4: 172.20.24.22
+      binds:
+        - lab/common.sh:/lab/common.sh:ro
+        - lab/nodes/host:/lab/node:ro
+      env:
+        LAB_DATA: 10 10.1.10.10/24 10.1.10.1
+        LAB_VOICE: 20 10.1.20.10/24 10.1.20.1
+      cmd: bash /lab/node/start.sh
+
+    br2-host:
+      kind: linux
+      image: sdwanlab/node:latest
+      mgmt-ipv4: 172.20.24.32
+      binds:
+        - lab/common.sh:/lab/common.sh:ro
+        - lab/nodes/host:/lab/node:ro
+      env:
+        LAB_DATA: 10 10.2.10.10/24 10.2.10.1
+        LAB_VOICE: 20 10.2.20.10/24 10.2.20.1
+      cmd: bash /lab/node/start.sh
+
+    # ---- data centre -------------------------------------------------------------------
+    dc-srv:
+      kind: linux
+      image: sdwanlab/node:latest
+      mgmt-ipv4: 172.20.24.12
+      binds:
+        - lab/common.sh:/lab/common.sh:ro
+        - lab/nodes/dcsrv:/lab/node:ro
+      env:
+        LAB_VOIP: "0"
+      cmd: bash /lab/node/start.sh
+
+    ctl:
+      kind: linux
+      image: sdwanlab/node:latest
+      mgmt-ipv4: 172.20.24.13
+      binds:
+        - lab/common.sh:/lab/common.sh:ro
+        - lab/nodes/ctl:/lab/node:ro
+        - build/pki/ctl:/lab/pki:ro
+        - build/ctl:/lab/ctl:ro
+      env:
+        LAB_CONTROLLER: "0"
+      cmd: bash /lab/node/start.sh
+
+  links:
+    - endpoints: ["hub:eth1", "dc-srv:eth1"]
+    - endpoints: ["hub:eth2", "isp-a:eth1"]
+    - endpoints: ["hub:eth3", "isp-b:eth1"]
+    - endpoints: ["hub:eth4", "ctl:eth1"]
+    - endpoints: ["br1:eth1", "br1-host:eth1"]
+    - endpoints: ["br1:eth2", "isp-a:eth2"]
+    - endpoints: ["br1:eth3", "isp-b:eth2"]
+    - endpoints: ["br2:eth1", "br2-host:eth1"]
+    - endpoints: ["br2:eth2", "isp-a:eth3"]
+    - endpoints: ["br2:eth3", "isp-b:eth3"]

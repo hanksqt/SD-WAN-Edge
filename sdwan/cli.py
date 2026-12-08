@@ -70,6 +70,17 @@ def cmd_policy(args: argparse.Namespace) -> int:
     return 0
 
 
+def _labctl(name: str):
+    """A handler from sdwan.labctl.cli, imported only when a lab command runs."""
+
+    def run(args: argparse.Namespace) -> int:
+        from .labctl import cli as labcli
+
+        return getattr(labcli, name)(args)
+
+    return run
+
+
 def _leaf(
     sub, name: str, help_: str, path: str, parents=(), func=_not_implemented
 ) -> argparse.ArgumentParser:
@@ -139,9 +150,9 @@ def build_parser() -> argparse.ArgumentParser:
     _intent_arg(common)
     lab = sub.add_parser("lab", help="drive the running lab")
     lsub = lab.add_subparsers(dest="lab_cmd", metavar="COMMAND", required=True)
-    p = _leaf(lsub, "wait", "wait until every node is ready", "lab wait", [common])
+    p = _leaf(lsub, "wait", "wait until every node is ready", "lab wait", [common], func=_labctl("cmd_wait"))
     p.add_argument("--timeout", type=int, default=300, metavar="SECONDS")
-    p = _leaf(lsub, "check", "run one group of base checks", "lab check", [common])
+    p = _leaf(lsub, "check", "run one group of base checks", "lab check", [common], func=_labctl("cmd_check"))
     p.add_argument("check", choices=CHECKS)
     p = _leaf(lsub, "state", "print an edge agent's /state", "lab state", [common])
     p.add_argument("site")
