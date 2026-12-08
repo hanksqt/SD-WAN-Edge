@@ -142,3 +142,11 @@ B03 couldn't pass as the spec wrote it. Its step 7 pushes `intents/demos/broken.
 B04's times depend on where the edge's 10 s poll is when the intent lands: 2.6 and 8.1 s in two runs. The spec said "about 11 s", which is the worst case, not the typical one.
 
 At boot every branch's first policy poll fails with "No route to host", because it runs before the tunnel is up. The next one, 10 s later, succeeds. The agent now logs reachability when it changes, so that first failure shows up in `docker logs` once instead of never.
+
+## Phase 11: Prometheus and Grafana (2026-12-08)
+
+The spec says to build the dashboard in the Grafana UI and export it. I wrote the JSON directly instead (classic model, which Grafana 13 still provisions), then opened it in a browser to check every panel. A test now checks it against the code: the Prometheus targets match the management addresses in `sdwan.clab.yml`, the datasource matches the Makefile, and every query names a metric the agent really exports.
+
+The voice path panel changed. The spec's query, `sdwan_class_path{class="voice"} == 1` with a value mapping that shows the transport label, can't work: a value mapping maps numbers to fixed text and has no way to print a label. Mapping mpls to 1 and inet to 2 in the query would work, but it puts transport names in the dashboard, and rule 2 says names come from the intent. So the panel has one row per path, green when that path carries voice. During S07 you watch br1's green bar jump from the mpls row to the inet row and come back about 50 s later.
+
+The agents already put `site` on every series, and Prometheus' target labels would have renamed it to `exported_site`. `honor_labels: true` keeps the agent's. The target label is the same value and still tags `up{}`, which the agent can't label.

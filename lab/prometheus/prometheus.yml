@@ -1,0 +1,17 @@
+# Optional (phase 11). Scrapes the edge agents over the management network only.
+global:
+  scrape_interval: 2s
+  evaluation_interval: 2s
+
+scrape_configs:
+  - job_name: sdwan-edges
+    # The agents label their own series with site. Keep theirs instead of renaming
+    # it to exported_site; the target label below is the same value and also tags up{}.
+    honor_labels: true
+    static_configs:
+      - targets: ["172.20.24.11:9101"]
+        labels: {site: hub}
+      - targets: ["172.20.24.21:9101"]
+        labels: {site: br1}
+      - targets: ["172.20.24.31:9101"]
+        labels: {site: br2}

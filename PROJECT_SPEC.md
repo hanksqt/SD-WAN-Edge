@@ -33,6 +33,7 @@ My workspace can't create network namespaces or load IPsec state, so nothing tha
 | VoIP stream statistics and MOS | Tested | Loss, longest gap, duplicates, latency, jitter; MOS values checked |
 | strongSwan option names and defaults | Checked against the docs | The `swanctl.conf(5)`, `strongswan.conf(5)` and `swanctl(8)` man pages from Ubuntu 24.04's strongSwan 5.9.13 packages, and strongSwan's route-based VPN page. Which plugin ships in which package was read from the `.deb` files |
 | WSL kernel features (VTI, ESP, AES-GCM, IFB, netem, HTB, u32, VLAN, nftables) | Checked | Microsoft's WSL 6.6.107.1 kernel config, then the build workstation's running 6.18.58.1 kernel (`/proc/config.gz` and `modules.dep`): every module in W1 is there as a loadable module, nft `exthdr`, `rt` and `objref` are built in, still no XFRM interfaces and no ChaCha20-Poly1305 |
+| Phase 11 Prometheus and Grafana: 3 targets up, every panel answers, the voice path panel shows S07's switch and the return | Tested | `make obs`, `make scenarios ONLY=S07`, the dashboard at localhost:3000 |
 | Phase 10 controller: B03 and B04 pass; the controller tests run over real mutual TLS with the phase 2 PKI, revocation included | Tested | `make scenarios GROUP=break ONLY=B03,B04`, `pytest -m openssl` |
 | Phase 9 agent: S04 and S06 to S12 pass; failover 1.83 to 2.24 s, brownout 4.88 and 4.98 s, preempt 35.96 and 36.97 s | Tested | `make scenarios ONLY=S04,S06,S07,S08,S09,S10,S11,S12` on the build workstation |
 | Phase 8 VoIP tool and runner: S01, S02, S03, S05 and S06's route checks, a 30 s stream at 0% loss, 8.2 ms, MOS 4.4 | Tested | `make scenarios ONLY=S01,S02,S03,S05` on the build workstation |
@@ -3696,14 +3697,16 @@ Goal: a live dashboard you can screen-share while a scenario runs. Skip it and n
 `lab/prometheus/prometheus.yml`:
 
 ```yaml
-# Optional (phase 11). Scrapes the edge agents and the VoIP receiver over the
-# management network only.
+# Optional (phase 11). Scrapes the edge agents over the management network only.
 global:
   scrape_interval: 2s
   evaluation_interval: 2s
 
 scrape_configs:
   - job_name: sdwan-edges
+    # The agents label their own series with site. Keep theirs instead of renaming
+    # it to exported_site; the target label below is the same value and also tags up{}.
+    honor_labels: true
     static_configs:
       - targets: ["172.20.24.11:9101"]
         labels: {site: hub}
@@ -3738,7 +3741,7 @@ providers:
       path: /var/lib/grafana/dashboards
 ```
 
-`lab/grafana/dashboards/sdwan.json`: build the dashboard in the Grafana UI, then export it to this file (Dashboard settings, JSON model) with the datasource uid `prometheus`. Panels and queries:
+`lab/grafana/dashboards/sdwan.json`: the classic JSON model (Grafana 13 still provisions it and migrates the schema on load) with the datasource uid `prometheus`. I wrote it as JSON rather than exporting from the UI, then checked it in the browser. `tests/test_obs.py` checks the Prometheus targets against `sdwan.clab.yml`, the datasource against the Makefile, and every query against the metric families the agent renders. Panels and queries:
 
 | Panel | Type | Query |
 |---|---|---|
@@ -3746,7 +3749,7 @@ providers:
 | Path loss | time series | `sdwan_path_loss_pct` |
 | Path jitter | time series | `sdwan_path_jitter_ms` |
 | Paths up | state timeline | `sdwan_path_up` |
-| Voice path | state timeline | `sdwan_class_path{class="voice"} == 1` (value mapping: show the `transport` label) |
+| Voice path | state timeline | `sdwan_class_path{class="voice"}`, legend `{{site}} to {{peer}} {{transport}}`, one row per path; value mapping 1 = "voice" (green), 0 = "standby" (transparent). A value mapping can't print a label, and mapping transports to numbers would hard-code their names in the dashboard |
 | Switches in the last 5 minutes | stat | `sum by (site, class) (increase(sdwan_path_switches_total[5m]))` |
 | IKE SAs up | stat | `sum(sdwan_ike_sa_up)` (expect 8: four on the hub, two on each branch) |
 | Controller reachable | stat | `min(sdwan_controller_reachable)` |
@@ -3755,6 +3758,8 @@ providers:
 Commands: `make obs`, open `http://localhost:3000`, run `make scenarios ONLY=S07`.
 
 Acceptance check: Prometheus' targets page (`docker exec sdwan-prometheus wget -qO- localhost:9090/api/v1/targets`) shows 3 targets up, and the voice path panel shows br1 switching to inet during S07 and back after.
+
+Measured: 3 targets up, `sum(sdwan_ike_sa_up)` 8, every panel query answers through Grafana's `/api/ds/query`. During S07, br1's voice row moved from mpls to inet 10 s after the run started and back to mpls at 62 s (the cleanup, then the 30 s hold-down).
 
 ### Phase 12: QoS, security and IKE scenarios (8 h)
 
