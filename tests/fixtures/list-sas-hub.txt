@@ -1,0 +1,44 @@
+br1-inet: #4, ESTABLISHED, IKEv2, 2797618ed162589f_i d4ca6de41482802c_r*
+  local  'hub.sdwan.test' @ 203.0.113.2[4500]
+  remote 'br1.sdwan.test' @ 203.0.113.6[4500]
+  AES_GCM_16-256/PRF_HMAC_SHA2_384/ECP_384
+  established 18s ago, rekeying in 13627s
+  br1-inet: #4, reqid 4, INSTALLED, TUNNEL-in-UDP, ESP:AES_GCM_16-256
+    installed 18s ago, rekeying in 3259s, expires in 3942s
+    in  c307a9da (0x0000000c),    672 bytes,     8 packets,     0s ago
+    out c1cb23e6 (0x0000000c),    672 bytes,     8 packets,     0s ago
+    local  0.0.0.0/0
+    remote 0.0.0.0/0
+br2-inet: #3, ESTABLISHED, IKEv2, 10e22de0b63792c8_i 943cc4f8a140f224_r*
+  local  'hub.sdwan.test' @ 203.0.113.2[4500]
+  remote 'br2.sdwan.test' @ 203.0.113.10[4500]
+  AES_GCM_16-256/PRF_HMAC_SHA2_384/ECP_384
+  established 18s ago, rekeying in 13273s
+  br2-inet: #3, reqid 3, INSTALLED, TUNNEL-in-UDP, ESP:AES_GCM_16-256
+    installed 18s ago, rekeying in 3223s, expires in 3942s
+    in  cd51afb8 (0x00000016),    252 bytes,     3 packets,     1s ago
+    out cb88b047 (0x00000016),    252 bytes,     3 packets,     1s ago
+    local  0.0.0.0/0
+    remote 0.0.0.0/0
+br1-mpls: #2, ESTABLISHED, IKEv2, aa2c8cd75eb82201_i 5065ae894d12def3_r*
+  local  'hub.sdwan.test' @ 198.51.100.2[500]
+  remote 'br1.sdwan.test' @ 198.51.100.6[500]
+  AES_GCM_16-256/PRF_HMAC_SHA2_384/ECP_384
+  established 18s ago, rekeying in 13444s
+  br1-mpls: #2, reqid 2, INSTALLED, TUNNEL, ESP:AES_GCM_16-256
+    installed 18s ago, rekeying in 3307s, expires in 3942s
+    in  c224a42c (0x0000000b),    341 bytes,     5 packets,     0s ago
+    out ca86ca7f (0x0000000b),    459 bytes,     5 packets,     0s ago
+    local  0.0.0.0/0
+    remote 0.0.0.0/0
+br2-mpls: #1, ESTABLISHED, IKEv2, 662c2b53125d0458_i 5202c944e3325fee_r*
+  local  'hub.sdwan.test' @ 198.51.100.2[500]
+  remote 'br2.sdwan.test' @ 198.51.100.10[500]
+  AES_GCM_16-256/PRF_HMAC_SHA2_384/ECP_384
+  established 18s ago, rekeying in 14188s
+  br2-mpls: #1, reqid 1, INSTALLED, TUNNEL, ESP:AES_GCM_16-256
+    installed 18s ago, rekeying in 3263s, expires in 3942s
+    in  cafe7efd (0x00000015),      0 bytes,     0 packets
+    out c3c77146 (0x00000015),      0 bytes,     0 packets
+    local  0.0.0.0/0
+    remote 0.0.0.0/0

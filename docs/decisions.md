@@ -85,3 +85,14 @@ All 9 underlay checks passed on the first deploy except one, and that one was th
 The fail-closed capture counted 1 packet on every port. tcpdump prints a bare newline on stdout when it exits, and `wc -l` counted it. Captures now count non-empty lines (`grep -c .`). To be sure the capture isn't blind, I counted ICMP on isp-a eth2 while br1 pinged the hub: 6 packets, 3 each way.
 
 Three spec checks didn't fit the lab, so I changed them. The hosts, dc-srv and ctl need a default route through their LAN gateway, so "no default route anywhere" became "none on edges and ISPs, and none via eth0 anywhere". "br1-host can't reach dc-srv" is only true before the tunnels exist, but `make check` runs the underlay group in every phase, so it became "nothing to or from 10.0.0.0/8 crosses a WAN in clear text while the hosts ping dc-srv". That holds before and after phase 6, and it's the property that actually matters. And dc-srv and ctl now read `LAB_VOIP` and `LAB_CONTROLLER`: without that, dc-srv exits as soon as the not-yet-built VoIP receiver fails.
+
+## Phase 6: overlay IPsec (2026-12-08)
+
+All four tunnels came up ESTABLISHED and INSTALLED on the first deploy with `LAB_IPSEC: "1"`, and `sdwan lab check ike` and `overlay` passed on the first run. br1-host reaches dc-srv in about 41 ms (ICMP is default class, so it rides inet) and br2-host in about 81 ms (inet on both legs, through the hub). curl over TCP 80 is interactive class, so it rides mpls.
+
+What I saw while it was up:
+
+1. The inet CHILD_SA shows its mode as `TUNNEL-in-UDP`, the mpls one as `TUNNEL`. `ip xfrm state` shows `encap type espinudp sport 4500 dport 4500` on inet and `aead rfc4106(gcm(aes)) ... 128` on both.
+2. `ip xfrm policy` has 6 marked policies per tunnel pair on a branch (out, fwd, in for keys 11 and 12) plus 8 unmarked `socket in`/`socket out` policies. Those are charon's per-socket bypass policies for its own IKE sockets, so the "no unmarked 0.0.0.0/0 policy" check only looks at `dir` policies.
+3. `ip xfrm state` prints `replay-window 0` on every SA, which looks like W22 failed. It didn't: the inbound SAs carry an `anti-replay esn context` with `replay_window 1024`, and the outbound SAs have none, because only the receiver checks for replays.
+4. The SA byte counter lines in `swanctl --list-sas` end in `, 0s ago` only after traffic has flowed. Before that they stop at `0 packets`. The parser doesn't depend on either.

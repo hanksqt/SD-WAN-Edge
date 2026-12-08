@@ -22,6 +22,7 @@ HOST_TRUNK = "eth1"  # the host side of the 802.1Q trunk
 DATA_ZONE, VOICE_ZONE = "data", "voice"
 SERVER_ZONE = "servers"  # dc-srv sits on the hub's servers LAN
 READY_FILE = "/tmp/ready"
+DC_SRV_PAGE = "dc-srv"  # what dc-srv's http.server returns (lab/nodes/dcsrv/start.sh)
 
 Exec = Callable[..., tuple[int, str, str]]
 

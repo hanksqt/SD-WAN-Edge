@@ -1,11 +1,23 @@
 """Base checks against a FakeLab, and the parsers they use (phase 5)."""
 
 import re
+from pathlib import Path
 
 import pytest
 from fakelab import FakeLab
 
-from sdwan.labctl.checks import netem, ping_avg_ms, route_dev, rtt_bounds, underlay
+from sdwan.labctl.checks import (
+    ike,
+    ike_alg_line,
+    netem,
+    nft_counter_packets,
+    overlay,
+    ping_avg_ms,
+    route_dev,
+    rtt_bounds,
+    underlay,
+    xfrm_policies,
+)
 
 HUB_WAN = {"198.51.100.2": "eth2", "203.0.113.2": "eth3"}
 NETEM = {"isp-a": "delay 4ms  1ms", "isp-b": "delay 10ms  3ms"}
@@ -152,3 +164,168 @@ def test_clear_text_leak():
     lab = FakeLab(healthy, captures={("isp-b", "eth3"): 3})
     results = underlay(lab)
     assert not results[8].ok and results[8].detail == "isp-b eth3: 3 clear-text packets"
+
+
+# ---- IKE and overlay (phase 6) --------------------------------------------------------------
+
+FIXTURES = Path(__file__).resolve().parent / "fixtures"
+LIST_SAS = {
+    "hub": (FIXTURES / "list-sas-hub.txt").read_text(),
+    "br1": (FIXTURES / "list-sas-br1.txt").read_text(),
+    "br2": (FIXTURES / "list-sas-br1.txt").read_text(),  # same connection names as br1
+}
+KEYS = {"hub": [11, 12, 21, 22], "br1": [11, 12], "br2": [21, 22]}
+SOCKET_POLICIES = "src 0.0.0.0/0 dst 0.0.0.0/0 \n\tsocket in priority 0 ptype main \nsrc ::/0 dst ::/0 \n\tsocket out priority 0 ptype main \n"
+
+
+def xfrm_text(keys, unmarked=False) -> str:
+    out = ""
+    for k in keys:
+        for d in ("out", "fwd", "in"):
+            mark = "" if unmarked and k == keys[0] else f"\tmark {k:#x}/0xffffffff \n"
+            out += f"src 0.0.0.0/0 dst 0.0.0.0/0 \n\tdir {d} priority 399999 ptype main \n{mark}\ttmpl src a dst b\n"
+    return out + SOCKET_POLICIES
+
+
+def ike_healthy(node, cmd):
+    if cmd == "swanctl --list-sas --noblock":
+        return 0, LIST_SAS[node], ""
+    if cmd == "ip xfrm policy":
+        return 0, xfrm_text(KEYS[node]), ""
+    raise AssertionError(cmd)
+
+
+def overlay_healthy(node, cmd):
+    if cmd.startswith("ping") or cmd == "true":
+        return 0, "", ""
+    if cmd.startswith("curl"):
+        return 0, "dc-srv\n", ""
+    if cmd == "nft list counter inet sdwan leak":
+        return 0, "table inet sdwan {\n\tcounter leak {\n\t\tpackets 0 bytes 0\n\t}\n}\n", ""
+    raise AssertionError(cmd)
+
+
+def s04_captures(mix=False):
+    """isp-a (mpls) sees ESP, isp-b (inet) sees UDP 4500; `mix` puts ESP on isp-b eth2."""
+
+    def count(node, iface, filt):
+        if node == "isp-a":
+            return 5 if filt == "ip proto 50" else 0
+        if mix and iface == "eth2" and filt == "ip proto 50":
+            return 2
+        return 5 if filt == "udp port 4500" else 0
+
+    return count
+
+
+class CaptureLab(FakeLab):
+    def __init__(self, responder, count):
+        super().__init__(responder)
+        self.count = count
+
+    def capture(self, node, iface, filt, seconds, while_=None):
+        self.calls.append(("capture", node, iface, filt, while_))
+        return self.count(node, iface, filt)
+
+
+def test_xfrm_policies():
+    pols = xfrm_policies(xfrm_text([11]))
+    assert [p["dir"] for p in pols] == ["out", "fwd", "in", None, None]
+    assert [p["mark"] for p in pols] == [11, 11, 11, None, None]
+    assert pols[-1]["sel"] == "::/0 ::/0"
+
+
+def test_nft_counter_packets():
+    assert nft_counter_packets("counter leak {\n packets 12 bytes 840\n}") == 12
+    assert nft_counter_packets("Error: No such file or directory") is None
+
+
+def test_ike_alg_line():
+    assert ike_alg_line("aes256gcm16-prfsha384-ecp384") == "AES_GCM_16-256/PRF_HMAC_SHA2_384/ECP_384"
+
+
+def test_ike_healthy():
+    results = ike(FakeLab(ike_healthy))
+    assert [r.ok for r in results] == [True] * 5, results
+
+
+def test_ike_tunnel_down():
+    def respond(node, cmd):
+        if node == "hub" and cmd.startswith("swanctl"):
+            return 0, LIST_SAS["hub"].replace("br2-inet: #3, ESTABLISHED", "br2-inet: #3, CONNECTING"), ""
+        return ike_healthy(node, cmd)
+
+    results = ike(FakeLab(respond))
+    assert not results[0].ok and results[0].detail == "down: br2-inet"
+    assert all(r.ok for r in results[1:3])
+
+
+def test_ike_charon_not_running():
+    def respond(node, cmd):
+        if node == "br2" and cmd.startswith("swanctl"):
+            return 1, "", "connecting to 'unix:///var/run/charon.vici' failed: No such file or directory"
+        return ike_healthy(node, cmd)
+
+    results = ike(FakeLab(respond))
+    assert not results[2].ok and "charon.vici" in results[2].detail
+    assert not results[3].ok and results[3].detail == "br2: 0 of 0 IKE_SAs"
+
+
+def test_ike_wrong_algorithm():
+    def respond(node, cmd):
+        if node == "br1" and cmd.startswith("swanctl"):
+            return (
+                0,
+                LIST_SAS["br1"].replace(
+                    "AES_GCM_16-256/PRF_HMAC_SHA2_384/ECP_384", "AES_GCM_16-128/PRF_HMAC_SHA2_256/ECP_256", 1
+                ),
+                "",
+            )
+        return ike_healthy(node, cmd)
+
+    assert ike(FakeLab(respond))[3].detail == "br1: 1 of 2 IKE_SAs"
+
+
+def test_ike_unmarked_policy():
+    def respond(node, cmd):
+        if node == "br2" and cmd == "ip xfrm policy":
+            return 0, xfrm_text(KEYS["br2"], unmarked=True), ""
+        return ike_healthy(node, cmd)
+
+    r = ike(FakeLab(respond))[4]
+    assert not r.ok and "br2: unmarked 0.0.0.0/0 policy" in r.detail
+
+
+def test_overlay_healthy():
+    lab = CaptureLab(overlay_healthy, s04_captures())
+    results = overlay(lab)
+    assert [r.ok for r in results] == [True] * 5, results
+    pings = [c[1] for c in lab.calls if c[0] == "br1"]
+    assert "ping -c 2 -W 1 10.255.11.1" in pings and "ping -c 2 -W 1 10.255.12.1" in pings
+    host_pings = [c[1] for c in lab.calls if c[0] == "br1-host"]
+    assert "ping -c 2 -W 1 10.0.10.10" in host_pings and "ping -c 2 -W 1 10.2.10.10" in host_pings
+
+
+def test_overlay_encap_on_the_wrong_transport():
+    r = overlay(CaptureLab(overlay_healthy, s04_captures(mix=True)))[3]
+    assert not r.ok and r.detail == "isp-b eth2: udp port 4500 5, ip proto 50 2"
+
+
+def test_overlay_leak_counter():
+    def respond(node, cmd):
+        if node == "br2" and cmd.startswith("nft"):
+            return 0, "counter leak { packets 4 bytes 336 }", ""
+        return overlay_healthy(node, cmd)
+
+    r = overlay(CaptureLab(respond, s04_captures()))[4]
+    assert not r.ok and r.detail == "br2: 4"
+
+
+def test_overlay_curl_wrong_page():
+    def respond(node, cmd):
+        if cmd.startswith("curl"):
+            return 0, "<html>nginx</html>", ""
+        return overlay_healthy(node, cmd)
+
+    r = overlay(CaptureLab(respond, s04_captures()))[2]
+    assert not r.ok

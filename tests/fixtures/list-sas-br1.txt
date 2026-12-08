@@ -1,0 +1,22 @@
+hub-inet: #2, ESTABLISHED, IKEv2, 2797618ed162589f_i* d4ca6de41482802c_r
+  local  'br1.sdwan.test' @ 203.0.113.6[4500]
+  remote 'hub.sdwan.test' @ 203.0.113.2[4500]
+  AES_GCM_16-256/PRF_HMAC_SHA2_384/ECP_384
+  established 18s ago, rekeying in 14291s
+  hub-inet: #4, reqid 2, INSTALLED, TUNNEL-in-UDP, ESP:AES_GCM_16-256
+    installed 18s ago, rekeying in 3338s, expires in 3942s
+    in  c1cb23e6 (0x0000000c),    672 bytes,     8 packets,     0s ago
+    out c307a9da (0x0000000c),    672 bytes,     8 packets,     0s ago
+    local  0.0.0.0/0
+    remote 0.0.0.0/0
+hub-mpls: #1, ESTABLISHED, IKEv2, aa2c8cd75eb82201_i* 5065ae894d12def3_r
+  local  'br1.sdwan.test' @ 198.51.100.6[500]
+  remote 'hub.sdwan.test' @ 198.51.100.2[500]
+  AES_GCM_16-256/PRF_HMAC_SHA2_384/ECP_384
+  established 18s ago, rekeying in 13559s
+  hub-mpls: #3, reqid 1, INSTALLED, TUNNEL, ESP:AES_GCM_16-256
+    installed 18s ago, rekeying in 3298s, expires in 3942s
+    in  ca86ca7f (0x0000000b),    459 bytes,     5 packets,     0s ago
+    out c224a42c (0x0000000b),    341 bytes,     5 packets,     0s ago
+    local  0.0.0.0/0
+    remote 0.0.0.0/0

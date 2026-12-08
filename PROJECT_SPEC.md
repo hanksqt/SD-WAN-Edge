@@ -33,6 +33,7 @@ My workspace can't create network namespaces or load IPsec state, so nothing tha
 | VoIP stream statistics and MOS | Tested | Loss, longest gap, duplicates, latency, jitter; MOS values checked |
 | strongSwan option names and defaults | Checked against the docs | The `swanctl.conf(5)`, `strongswan.conf(5)` and `swanctl(8)` man pages from Ubuntu 24.04's strongSwan 5.9.13 packages, and strongSwan's route-based VPN page. Which plugin ships in which package was read from the `.deb` files |
 | WSL kernel features (VTI, ESP, AES-GCM, IFB, netem, HTB, u32, VLAN, nftables) | Checked | Microsoft's WSL 6.6.107.1 kernel config, then the build workstation's running 6.18.58.1 kernel (`/proc/config.gz` and `modules.dep`): every module in W1 is there as a loadable module, nft `exthdr`, `rt` and `objref` are built in, still no XFRM interfaces and no ChaCha20-Poly1305 |
+| Phase 5 and 6 base checks: underlay, ike, overlay | Tested | `sdwan lab check underlay`, `ike` and `overlay` all PASS on the build workstation, both transports, both branches |
 | Topology, Makefile, workflows, scenarios file | Checked | YAML parses, the 10 links and 9 management IPs match the tables in section 2.3, every address in the intent appears in the tables, `make -n` runs every target |
 | Phase 3 spike: VTI plus strongSwan in containers on WSL, plain ESP and ESP in UDP | Tested | `make spike` 7 of 7 PASS on the build workstation (WSL 6.18.58.1, Containerlab 0.77.0). See `docs/decisions.md` |
 | Containerlab deploy of the full lab, nftables, tc, impairments, the agent on real tunnels, Prometheus and Grafana | Not tested | Expect to debug here. Phase 3 is a spike that proves the riskiest part (VTI plus strongSwan in containers on WSL) before you build on it |
@@ -2590,27 +2591,28 @@ Tasks:
    1. hub: `br1-mpls`, `br1-inet`, `br2-mpls`, `br2-inet` all `ESTABLISHED`, each with its child `INSTALLED`.
    2. br1 and br2: `hub-mpls` and `hub-inet` `ESTABLISHED` and `INSTALLED`.
    3. IKE algorithm line is `AES_GCM_16-256/PRF_HMAC_SHA2_384/ECP_384`.
-   4. `ip xfrm policy` on the hub shows marks 0xb, 0xc, 0x15, 0x16 (11, 12, 21, 22) and no unmarked 0.0.0.0/0 policy.
+   4. `ip xfrm policy` on every edge shows exactly its VTI keys as marks (hub 0xb, 0xc, 0x15, 0x16, that is 11, 12, 21, 22) and no unmarked 0.0.0.0/0 `dir` policy. charon's per-socket bypass policies (`socket in`, `socket out`, no mark) are expected and ignored.
 3. Implement `sdwan lab check overlay`:
-   1. br1 pings 10.255.11.1 and 10.255.12.1 (both VTIs, from the edge itself).
-   2. br1-host (10.1.10.10) pings dc-srv 10.0.10.10 and br2-host 10.2.10.10.
-   3. br1-host gets `dc-srv` from `curl http://10.0.10.10/`.
-   4. While br1 pings 10.255.11.1, `tcpdump -nni eth2 'ip proto 50'` on isp-a sees packets and `udp port 4500` sees none. While br1 pings 10.255.12.1, isp-b eth2 sees `udp port 4500` and no `ip proto 50` (S04, needs W14 to hold).
-   5. br1's leak counter (`nft list counter inet sdwan leak`) is 0.
-4. Capture `swanctl --list-sas --noblock` from the hub and from br1 into `tests/fixtures/list-sas-hub.txt` and `list-sas-br1.txt`. Write `sdwan/agent/ike.py`'s parser against them (tests: 4 established on the hub, children installed, an `INSTALLED` child under a `REKEYING` IKE_SA still counts). Check whether the inet child shows its mode as `TUNNEL-in-UDP` (from memory, not checked) and make the regex match what you see.
+   1. Every branch pings the hub end of both its VTIs (br1: 10.255.11.1 and 10.255.12.1).
+   2. Every branch host pings dc-srv 10.0.10.10 and the other branch hosts (br1-host to br2-host 10.2.10.10).
+   3. Every branch host gets `dc-srv` from `curl http://10.0.10.10/`.
+   4. While br1 pings 10.255.11.1, `tcpdump -nni eth2 'ip proto 50'` on isp-a sees packets and `udp port 4500` sees none. While br1 pings 10.255.12.1, isp-b eth2 sees `udp port 4500` and no `ip proto 50` (S04, needs W14 to hold). Same for br2 on eth3.
+   5. The leak counter (`nft list counter inet sdwan leak`) is 0 on every edge.
+4. Capture `swanctl --list-sas --noblock` from the hub and from br1 into `tests/fixtures/list-sas-hub.txt` and `list-sas-br1.txt`. Write `sdwan/agent/ike.py`'s parser against them (tests: 4 established on the hub, children installed, an `INSTALLED` child under a `REKEYING` IKE_SA still counts). The inet child shows its mode as `TUNNEL-in-UDP` (checked on 5.9.13), the mpls child as `TUNNEL`.
 5. Things to look at while it's up, because interviews ask: `ip xfrm state` (SPIs, the `aead rfc4106(gcm(aes))` algorithm, `encap type espinudp sport 4500 dport 4500` on inet, `mark 0xb/0xffffffff`), `ip -s tunnel show`, `swanctl --list-conns`, `swanctl --list-certs`.
 
-What `swanctl --list-sas` looks like on br1, roughly (format from memory, use your capture as the truth):
+What `swanctl --list-sas --noblock` prints on br1 (from `tests/fixtures/list-sas-br1.txt`; the plugin warnings go to stderr). The `in`/`out` lines show the mark next to the SPI, and they end in `0s ago` only once packets have flowed:
 
 ```
-hub-mpls: #1, ESTABLISHED, IKEv2, 4b1f...i* 9c2e...r
+hub-mpls: #1, ESTABLISHED, IKEv2, aa2c8cd75eb82201_i* 5065ae894d12def3_r
   local  'br1.sdwan.test' @ 198.51.100.6[500]
   remote 'hub.sdwan.test' @ 198.51.100.2[500]
   AES_GCM_16-256/PRF_HMAC_SHA2_384/ECP_384
-  established 42s ago, rekeying in 13990s
-  hub-mpls: #1, reqid 1, INSTALLED, TUNNEL, ESP:AES_GCM_16-256
-    installed 42s ago, rekeying in 3301s, expires in 3958s
-    in  c3a1..., out 7b02...
+  established 18s ago, rekeying in 13559s
+  hub-mpls: #3, reqid 1, INSTALLED, TUNNEL, ESP:AES_GCM_16-256
+    installed 18s ago, rekeying in 3298s, expires in 3942s
+    in  ca86ca7f (0x0000000b),    459 bytes,     5 packets,     0s ago
+    out c224a42c (0x0000000b),    341 bytes,     5 packets,     0s ago
     local  0.0.0.0/0
     remote 0.0.0.0/0
 ```
