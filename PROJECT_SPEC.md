@@ -34,7 +34,8 @@ My workspace can't create network namespaces or load IPsec state, so nothing tha
 | strongSwan option names and defaults | Checked against the docs | The `swanctl.conf(5)`, `strongswan.conf(5)` and `swanctl(8)` man pages from Ubuntu 24.04's strongSwan 5.9.13 packages, and strongSwan's route-based VPN page. Which plugin ships in which package was read from the `.deb` files |
 | WSL kernel features (VTI, ESP, AES-GCM, IFB, netem, HTB, u32, VLAN, nftables) | Checked | Microsoft's WSL 6.6.107.1 kernel config, then the build workstation's running 6.18.58.1 kernel (`/proc/config.gz` and `modules.dep`): every module in W1 is there as a loadable module, nft `exthdr`, `rt` and `objref` are built in, still no XFRM interfaces and no ChaCha20-Poly1305 |
 | Topology, Makefile, workflows, scenarios file | Checked | YAML parses, the 10 links and 9 management IPs match the tables in section 2.3, every address in the intent appears in the tables, `make -n` runs every target |
-| Containerlab deploy, VTI tunnels, strongSwan in containers, nftables, tc, impairments, the agent on real tunnels, Prometheus and Grafana | Not tested | Expect to debug here. Phase 3 is a spike that proves the riskiest part (VTI plus strongSwan in containers on WSL) before you build on it |
+| Phase 3 spike: VTI plus strongSwan in containers on WSL, plain ESP and ESP in UDP | Tested | `make spike` 7 of 7 PASS on the build workstation (WSL 6.18.58.1, Containerlab 0.77.0). See `docs/decisions.md` |
+| Containerlab deploy of the full lab, nftables, tc, impairments, the agent on real tunnels, Prometheus and Grafana | Not tested | Expect to debug here. Phase 3 is a spike that proves the riskiest part (VTI plus strongSwan in containers on WSL) before you build on it |
 
 Anything not tested is marked "(not tested)" where it appears.
 
@@ -423,7 +424,7 @@ These are the details that decide whether this lab takes 100 hours or 200. Each 
 11. **W11. VTI keys and class marks must not share bits.** When the VTI encrypts, the kernel looks up the route for the outer ESP packet using the VTI key as the flow mark (inferred from `ip_vti.c` and `xfrm_lookup`). Keys are 11 to 22 (bits 0 to 4), class marks are 0x100 to 0x400 (bits 8 to 10), and every `ip rule fwmark` uses the mask 0xf00, so the outer packet never matches a class rule and falls through to `main` and the underlay route. `sdwan lint` rejects a key that overlaps 0xf00.
 12. **W12. `disable_policy = 1` on every VTI.** After decryption the inner packet re-enters the stack on the VTI. Without this sysctl, the kernel's forward and input policy checks can drop it, because the packet doesn't match a policy on that path. strongSwan's route-based VPN guide sets it for the same reason.
 13. **W13. VTI receive matching ignores the key.** The receive side finds the VTI by outer source and destination address only. Two VTIs between the same pair of underlay addresses collide, so every tunnel here has its own address pair (one per transport). Also, loading `ip_vti` creates a fallback device `ip_vti0` in every namespace. Ignore it, never configure it.
-14. **W14. VTI with ESP in UDP (inet transport) is not tested.** The kernel passes UDP-encapsulated ESP through the same handlers VTI registers, so it should work (inferred). Phase 3's spike proves it. Fallback if it doesn't: set `encap: esp` for inet too. You lose the S04 contrast (both transports then show ESP), and nothing else changes.
+14. **W14. VTI with ESP in UDP (inet transport).** The kernel passes UDP-encapsulated ESP through the same handlers VTI registers. Phase 3's spike proved it works on the WSL 6.18 kernel (`TUNNEL-in-UDP`, pings cross, UDP 4500 on the wire). Fallback if it doesn't: set `encap: esp` for inet too. You lose the S04 contrast (both transports then show ESP), and nothing else changes.
 15. **W15. The PFS group in `esp_proposals` is only used on rekey.** The first CHILD_SA is keyed from the IKE_SA_INIT exchange. `ecp384` in `aes256gcm16-ecp384` only matters when the CHILD_SA rekeys, an hour later. A PFS mismatch between peers shows up as a failed rekey, not a failed tunnel. B05 forces a rekey so you find out in minutes.
 16. **W16. Only branches initiate.** Branches use `start_action = trap|start`, `keyingtries = 0` (retry forever) and `dpd_action = restart`. The hub uses `start_action = none` and `dpd_action = clear`: it only responds. If both sides initiate you get duplicate SAs and rekey collisions.
 17. **W17. `close_action` is not a keepalive.** strongSwan's docs say it gives no guarantee and only acts on explicit close messages. Trap policies (`trap|start`) are what reliably re-create a failed CHILD_SA.
@@ -509,8 +510,8 @@ SD-WAN-Edge/
 ├── LICENSE                          # MIT
 ├── Makefile
 ├── pyproject.toml
-├── .gitignore                       # pki/out/, build/, reports/*, .venv/, __pycache__/, *.egg-info/, CLAUDE.md
-├── .dockerignore                    # pki/out, build, .venv, reports, .git
+├── .gitignore                       # pki/out/, build/, reports/*, .venv/, __pycache__/, *.egg-info/, CLAUDE.md, clab-*/
+├── .dockerignore                    # pki/out, build, .venv, reports, .git, clab-*
 ├── sdwan.clab.yml                   # Containerlab topology (phase 5)
 ├── .github/workflows/
 │   ├── ci.yml                       # lint, unit tests, golden render, PKI checks
@@ -1011,6 +1012,7 @@ build/
 reports/*
 !reports/.gitkeep
 CLAUDE.md
+clab-*/
 ```
 
 6. `.dockerignore`:
@@ -1022,6 +1024,7 @@ pki/out
 build
 reports
 **/__pycache__
+clab-*
 ```
 
 7. `.github/workflows/ci.yml` (section 5.3, only the steps that can pass in phase 1, see the note there), `CLAUDE.md` (section 7, local only: gitignored, never committed), a stub `README.md`, `LICENSE` (MIT).
@@ -1338,6 +1341,7 @@ name: spike
 
 # Phase 3 risk check: two edges, two direct links, one VTI tunnel per link.
 # Link 1 carries plain ESP, link 2 carries ESP in UDP 4500. Own management range.
+# Containerlab resolves relative bind paths from this file's directory (spike/).
 mgmt:
   network: spike-mgmt
   ipv4-subnet: 172.20.25.0/24
@@ -1348,9 +1352,9 @@ topology:
       kind: linux
       image: sdwanlab/edge:latest
       binds:
-        - spike:/spike:ro
-        - build/pki/hub:/lab/pki:ro
-        - lab/strongswan.conf:/etc/strongswan.conf:ro
+        - .:/spike:ro
+        - ../build/pki/hub:/lab/pki:ro
+        - ../lab/strongswan.conf:/etc/strongswan.conf:ro
       env:
         SPIKE_ROLE: hub
       sysctls:
@@ -1363,9 +1367,9 @@ topology:
       kind: linux
       image: sdwanlab/edge:latest
       binds:
-        - spike:/spike:ro
-        - build/pki/br1:/lab/pki:ro
-        - lab/strongswan.conf:/etc/strongswan.conf:ro
+        - .:/spike:ro
+        - ../build/pki/br1:/lab/pki:ro
+        - ../lab/strongswan.conf:/etc/strongswan.conf:ro
       env:
         SPIKE_ROLE: br1
       sysctls:
@@ -1611,7 +1615,7 @@ count_pkts() {  # count_pkts <container> <iface> <pcap filter>: packets seen whi
   grep -c . /tmp/spike.cap
 }
 
-"${clab[@]}" deploy -t spike/spike.clab.yml --reconfigure >/dev/null
+"${clab[@]}" deploy -t spike/spike.clab.yml --reconfigure >/dev/null || { echo "FAIL  deploy"; exit 2; }
 for n in "$H" "$B"; do
   for _ in $(seq 60); do docker exec "$n" test -f /tmp/ready 2>/dev/null && break; sleep 1; done
 done
@@ -1638,7 +1642,7 @@ exit $(( fails > 0 ))
 
 Tasks:
 
-1. Write both Dockerfiles, `lab/strongswan.conf` and the spike files. Use the PKI from phase 2 (`make pki` first: the spike binds `build/pki/hub` and `build/pki/br1`).
+1. Write both Dockerfiles, `lab/strongswan.conf` and the spike files. Containerlab resolves relative bind paths from the topology file's directory, so the spike binds `.`, `../build/pki/<node>` and `../lab/strongswan.conf`. Use the PKI from phase 2 (`make pki` first: the spike binds `build/pki/hub` and `build/pki/br1`).
 2. `make images`, then the image checks below.
 3. `make spike`. If a check fails, `KEEP=1 make spike` leaves it up: `docker exec -it clab-spike-br1 bash`, then `swanctl --list-sas`, `ip xfrm state`, `ip xfrm policy`, `ip -s link show vti-mpls`, `tail -f /var/log/charon.log`.
 4. If only "link 2 carries UDP 4500" or "ping over vti-inet" fails, that's W14. Note it, switch inet to `encap: esp` in the intent later, and move on.

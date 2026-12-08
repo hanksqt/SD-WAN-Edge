@@ -10,3 +10,4 @@ build/
 reports/*
 !reports/.gitkeep
 CLAUDE.md
+clab-*/

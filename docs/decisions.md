@@ -1,0 +1,79 @@
+# Decisions
+
+What I decided while building the lab, and what I saw that made me decide it.
+
+## Phase 3: the VTI spike (2026-12-08)
+
+I ran `make spike` on my workstation: WSL kernel 6.18.58.1, Docker 29.1.3, Containerlab 0.77.0, and strongSwan 5.9.13 (`5.9.13-2ubuntu4.24.04.5`) inside the edge image. All 7 checks passed on the second run.
+
+ESP in UDP works over VTI (W14). The inet tunnel came up as `TUNNEL-in-UDP`, pings crossed it, and tcpdump saw UDP 4500 on link 2 and IP protocol 50 on link 1. So inet keeps `encap: yes` and S04 keeps its contrast. No fallback needed.
+
+The first run failed before any check ran. Containerlab resolves a relative bind path from the topology file's directory, not from where you run it, so `spike:/spike` in `spike/spike.clab.yml` pointed at `spike/spike`. The binds are now `.:/spike`, `../build/pki/<node>` and `../lab/strongswan.conf`. The real `sdwan.clab.yml` sits at the repo root, so its paths are fine as written. I also made `spike_vti.sh` stop with exit 2 when the deploy fails, instead of waiting two minutes for nodes that don't exist.
+
+Containerlab writes a lab directory (`clab-<name>/`) next to the topology file. Version 0.77 puts a CA private key in it (`.tls/ca/ca.key`, mode 664). It goes away on `destroy --cleanup`, but `KEEP=1` leaves it there, so `clab-*/` is in `.gitignore` and `.dockerignore`.
+
+Other things I saw:
+
+1. `swanctl` prints about a dozen `plugin 'ldap': failed to load` lines on every call. They go to stderr. Stdout is clean, so the IKE parser in phase 9 reads stdout only.
+2. charon logs `failed to create XFRM interface 'xfrmi-test-...'` at start. That's charon probing for XFRM interfaces, which this kernel doesn't have (W4). Harmless.
+3. Table 220 stays empty, so `install_routes = no` works (W2). Rules are the defaults plus charon's `220: from all lookup 220`.
+4. charon's loaded plugins: `charon aesni aes rc2 sha2 sha1 md5 mgf1 random nonce x509 revocation constraints pubkey pkcs1 pkcs7 pkcs12 pgp dnskey sshkey pem openssl pkcs8 fips-prf gmp agent xcbc hmac kdf gcm drbg attr kernel-netlink resolve socket-default vici updown counters`. No `connmark`, no `bypass-lan` (W3).
+5. `swanctl --list-sas --noblock` (`-n`, "don't wait for IKE_SAs in use") exists in 5.9.13 (W23).
+6. `swanctl --list-sas` shows the mark next to each SPI, `(0x0000000b)` for mpls and `(0x0000000c)` for inet. That's how the IKE parser maps a CHILD_SA to its VTI.
+7. Ubuntu's `docker.io` builds with the legacy builder (no buildx). Both images build fine with it.
+
+Image checks, all 8 pass: strongswan-swanctl `5.9.13-2ubuntu4.24.04.5`, charon at `/usr/lib/ipsec/charon`, connmark `load = no`, gcm and openssl plugins present, `sdwan --help` works, Python 3.12.3, nftables 1.0.9, iperf 3.16.
+
+### `swanctl --list-sas --noblock` on the hub (stdout)
+
+```
+br1-inet: #2, ESTABLISHED, IKEv2, a5858184acca8e4c_i 05a0fc0720833120_r*
+  local  'hub.sdwan.test' @ 192.0.2.5[4500]
+  remote 'br1.sdwan.test' @ 192.0.2.6[4500]
+  AES_GCM_16-256/PRF_HMAC_SHA2_384/ECP_384
+  established 30s ago, rekeying in 14082s
+  br1-inet: #1, reqid 1, INSTALLED, TUNNEL-in-UDP, ESP:AES_GCM_16-256
+    installed 30s ago, rekeying in 3224s, expires in 3930s
+    in  cd74ef66 (0x0000000c),    924 bytes,    11 packets,    14s ago
+    out cc494845 (0x0000000c),    924 bytes,    11 packets,    14s ago
+    local  0.0.0.0/0
+    remote 0.0.0.0/0
+br1-mpls: #1, ESTABLISHED, IKEv2, cc5d879bc09a9868_i 85d3828bf86217ed_r*
+  local  'hub.sdwan.test' @ 192.0.2.1[500]
+  remote 'br1.sdwan.test' @ 192.0.2.2[500]
+  AES_GCM_16-256/PRF_HMAC_SHA2_384/ECP_384
+  established 30s ago, rekeying in 12994s
+  br1-mpls: #2, reqid 2, INSTALLED, TUNNEL, ESP:AES_GCM_16-256
+    installed 30s ago, rekeying in 3332s, expires in 3930s
+    in  c76dc522 (0x0000000b),    924 bytes,    11 packets,    15s ago
+    out c8841caf (0x0000000b),    924 bytes,    11 packets,    15s ago
+    local  0.0.0.0/0
+    remote 0.0.0.0/0
+```
+
+### `swanctl --list-sas --noblock` on br1 (stdout)
+
+```
+hub-inet: #2, ESTABLISHED, IKEv2, a5858184acca8e4c_i* 05a0fc0720833120_r
+  local  'br1.sdwan.test' @ 192.0.2.6[4500]
+  remote 'hub.sdwan.test' @ 192.0.2.5[4500]
+  AES_GCM_16-256/PRF_HMAC_SHA2_384/ECP_384
+  established 31s ago, rekeying in 14312s
+  hub-inet: #3, reqid 2, INSTALLED, TUNNEL-in-UDP, ESP:AES_GCM_16-256
+    installed 31s ago, rekeying in 3262s, expires in 3929s
+    in  cc494845 (0x0000000c),    924 bytes,    11 packets,    15s ago
+    out cd74ef66 (0x0000000c),    924 bytes,    11 packets,    15s ago
+    local  0.0.0.0/0
+    remote 0.0.0.0/0
+hub-mpls: #1, ESTABLISHED, IKEv2, cc5d879bc09a9868_i* 85d3828bf86217ed_r
+  local  'br1.sdwan.test' @ 192.0.2.2[500]
+  remote 'hub.sdwan.test' @ 192.0.2.1[500]
+  AES_GCM_16-256/PRF_HMAC_SHA2_384/ECP_384
+  established 31s ago, rekeying in 13152s
+  hub-mpls: #4, reqid 1, INSTALLED, TUNNEL, ESP:AES_GCM_16-256
+    installed 31s ago, rekeying in 3284s, expires in 3929s
+    in  c8841caf (0x0000000b),    924 bytes,    11 packets,    16s ago
+    out c76dc522 (0x0000000b),    924 bytes,    11 packets,    16s ago
+    local  0.0.0.0/0
+    remote 0.0.0.0/0
+```

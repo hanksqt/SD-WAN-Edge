@@ -1,0 +1,44 @@
+name: spike
+
+# Phase 3 risk check: two edges, two direct links, one VTI tunnel per link.
+# Link 1 carries plain ESP, link 2 carries ESP in UDP 4500. Own management range.
+# Containerlab resolves relative bind paths from this file's directory (spike/).
+mgmt:
+  network: spike-mgmt
+  ipv4-subnet: 172.20.25.0/24
+
+topology:
+  nodes:
+    hub:
+      kind: linux
+      image: sdwanlab/edge:latest
+      binds:
+        - .:/spike:ro
+        - ../build/pki/hub:/lab/pki:ro
+        - ../lab/strongswan.conf:/etc/strongswan.conf:ro
+      env:
+        SPIKE_ROLE: hub
+      sysctls:
+        net.ipv4.ip_forward: 1
+        net.ipv4.conf.all.rp_filter: 0
+        net.ipv4.conf.default.rp_filter: 0
+      cmd: bash /spike/start.sh
+
+    br1:
+      kind: linux
+      image: sdwanlab/edge:latest
+      binds:
+        - .:/spike:ro
+        - ../build/pki/br1:/lab/pki:ro
+        - ../lab/strongswan.conf:/etc/strongswan.conf:ro
+      env:
+        SPIKE_ROLE: br1
+      sysctls:
+        net.ipv4.ip_forward: 1
+        net.ipv4.conf.all.rp_filter: 0
+        net.ipv4.conf.default.rp_filter: 0
+      cmd: bash /spike/start.sh
+
+  links:
+    - endpoints: ["hub:eth1", "br1:eth1"]
+    - endpoints: ["hub:eth2", "br1:eth2"]
