@@ -40,14 +40,7 @@ COMMANDS = [
 NOT_BUILT = [
     ["agent", "--config", "agent.json"],
     ["controller", "--intent", "i.yaml", "--ca", "ca", "--cert", "c", "--key", "k"],
-    ["voip", "send", "--dst", "10.0.10.10", "--stream", "1"],
-    ["voip", "recv"],
     ["probe", "once", "--src", "10.255.11.2", "--dst", "10.255.11.1"],
-    ["lab", "state", "br1"],
-    ["lab", "impair", "br1", "mpls", "blackout"],
-    ["lab", "qos", "on"],
-    ["lab", "push-intent", "intents/intent.yaml"],
-    ["lab", "scenarios"],
 ]
 
 
@@ -113,7 +106,15 @@ def test_defaults():
 
 def test_every_lab_command_takes_intent():
     p = build_parser()
-    built = [["lab", "wait"], ["lab", "check", "underlay"]]
+    built = [
+        ["lab", "wait"],
+        ["lab", "check", "underlay"],
+        ["lab", "state", "br1"],
+        ["lab", "impair", "br1", "mpls", "blackout"],
+        ["lab", "qos", "on"],
+        ["lab", "push-intent", "intents/intent.yaml"],
+        ["lab", "scenarios"],
+    ]
     for argv in built + [c for c in NOT_BUILT if c[0] == "lab"]:
         assert p.parse_args([*argv, "--intent", "x.yaml"]).intent == "x.yaml"
 

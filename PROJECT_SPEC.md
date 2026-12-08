@@ -33,6 +33,7 @@ My workspace can't create network namespaces or load IPsec state, so nothing tha
 | VoIP stream statistics and MOS | Tested | Loss, longest gap, duplicates, latency, jitter; MOS values checked |
 | strongSwan option names and defaults | Checked against the docs | The `swanctl.conf(5)`, `strongswan.conf(5)` and `swanctl(8)` man pages from Ubuntu 24.04's strongSwan 5.9.13 packages, and strongSwan's route-based VPN page. Which plugin ships in which package was read from the `.deb` files |
 | WSL kernel features (VTI, ESP, AES-GCM, IFB, netem, HTB, u32, VLAN, nftables) | Checked | Microsoft's WSL 6.6.107.1 kernel config, then the build workstation's running 6.18.58.1 kernel (`/proc/config.gz` and `modules.dep`): every module in W1 is there as a loadable module, nft `exthdr`, `rt` and `objref` are built in, still no XFRM interfaces and no ChaCha20-Poly1305 |
+| Phase 8 VoIP tool and runner: S01, S02, S03, S05 and S06's route checks, a 30 s stream at 0% loss, 8.2 ms, MOS 4.4 | Tested | `make scenarios ONLY=S01,S02,S03,S05` on the build workstation |
 | Phase 5 and 6 base checks: underlay, ike, overlay | Tested | `sdwan lab check underlay`, `ike` and `overlay` all PASS on the build workstation, both transports, both branches |
 | Topology, Makefile, workflows, scenarios file | Checked | YAML parses, the 10 links and 9 management IPs match the tables in section 2.3, every address in the intent appears in the tables, `make -n` runs every target |
 | Phase 3 spike: VTI plus strongSwan in containers on WSL, plain ESP and ESP in UDP | Tested | `make spike` 7 of 7 PASS on the build workstation (WSL 6.18.58.1, Containerlab 0.77.0). See `docs/decisions.md` |
@@ -2656,7 +2657,7 @@ Goal: a voice stream you can measure end to end, impairments you can apply by na
 1. Packet: `magic b'VOIP' | stream u32 | seq u32 | t_send_ns u64` (20 bytes, network order, `struct` format `!4sIIQ`), padded with zeros to 172 bytes (G.711 with 20 ms frames: 160 bytes of audio plus a 12 byte RTP header). 50 packets per second.
 2. `send(dst, port, src, stream, pps=50, size=172, duration_s=30, tos=0)`: paced against `time.monotonic()` (target = start + seq / pps, sleep the difference), stamps `time.time_ns()`. A `sendto` error (blackholed) is ignored: the receiver counts it as lost. TOS stays 0 because the branch edge marks DSCP (that's the trust boundary).
 3. `StreamStats` per stream: first seq seen, highest seq, a bitmap of received seqs, duplicates, mean one-way latency, RFC 3550 interarrival jitter (`J += (|D| - J) / 16`, where D is the change in transit time between consecutive arrivals), longest run of missing seqs times 20 ms (the outage), and MOS from `sdwan/mos.py`.
-4. Receiver: UDP 5004 on all addresses, results over HTTP on the management interface, port 9102: `GET /streams`, `GET /streams/<id>`, `DELETE /streams` and `DELETE /streams/<id>`.
+4. Receiver: UDP 5004 on all addresses, results over HTTP on the management interface, port 9102: `GET /streams`, `GET /streams/<id>`, `DELETE /streams` and `DELETE /streams/<id>`. It tracks at most a day of seqs per stream (a 540 KB bitmap) and 1024 streams, so a stray or forged packet can't make it allocate without bound. 5004 and 5201 are `VOIP_PORT` and `IPERF_PORT` in `intent.py`, and a test checks the voice and bulk classes match them.
 5. One-way latency is valid only because sender and receiver share a kernel clock (W45).
 
 `sdwan/mos.py` (tested). A simplified E-model, the common approximation of ITU-T G.107 for G.711. Good for comparing before and after, not a certified score:
@@ -2701,7 +2702,7 @@ A `Lab` class that every step goes through, so tests can swap in a `FakeLab`:
 3. `voip_reset(stream)`, `voip_stats(stream)`: DELETE and GET on `http://172.20.24.12:9102/streams/<id>`.
 4. `impair(site, transport, profile)`, `clear(site=None, transport=None)` (baseline on one or all ports).
 5. `qos(mode, sites)`: `bash /lab/conf/qos.sh <mode>` on each edge.
-6. `push_intent(path)`: same as `make push FILE=path` (lint, then atomic copy to `build/ctl/intent.yaml`).
+6. `push_intent(path)`: same as `make push FILE=path` (lint, then atomic copy to `build/ctl/intent.yaml`). `sdwan lab push-intent` does the same without needing the lab up.
 7. `docker(cmd, node)`: `docker pause` or `docker unpause clab-sdwan-<node>`.
 8. `log_offset(node, file)` and `log_since(node, file, offset)`: byte offset bookkeeping, so `wait_log` only sees lines written after its scenario started.
 
@@ -2711,18 +2712,18 @@ A `Lab` class that every step goes through, so tests can swap in a `FakeLab`:
 
 | Step | Arguments | Passes when |
 |---|---|---|
-| `exec` | `node, cmd`, optional `expect_rc`, `expect_out` (regex), `expect_not` (regex), `expect_count: {regex, min}` | command result matches |
+| `exec` | `node, cmd`, optional `expect_rc` (default 0), `expect_out` (regex), `expect_not` (regex), `expect_count: {regex, min}` | command result matches. Regexes use `re.search` without MULTILINE, so `^$` means empty output |
 | `wait_ike` | `node, conns, state` (`ESTABLISHED` or `not ESTABLISHED`), `timeout`, optional `record`, `since`, `min` | every conn reaches the state in time |
 | `capture` | `node, iface, filter, seconds`, `min` and/or `max`, optional `while: {node, cmd}` | `timeout <seconds> tcpdump -nni <iface> <filter>` packet count is in range |
 | `voip_start` | `from` (br1 or br2), `stream, seconds` | always; resets the stream, starts the sender in the background on `<from>-host` from the voice address to dc-srv |
-| `voip_check` | `stream`, optional `max_loss_pct, max_gap_ms, max_jitter_ms, min_mos, record` | waits for the sender to finish, then all bounds hold |
-| `route_get` | `node, dst, mark, expect_dev` | `ip route get <dst> mark <mark>` names that device |
+| `voip_check` | `stream`, optional `max_loss_pct, max_gap_ms, max_jitter_ms, min_mos, record` | waits until the sender's last packet plus 1.5 s, then all bounds hold. The stream must be started earlier in the same scenario |
+| `route_get` | `node, dst, mark, expect_dev` | `ip route get <dst> from <host> iif <LAN> mark <mark>` names that device. `node` is an edge, asked as forwarded traffic from its first LAN's host (phase 7: without `iif`, rule 950 answers for the edge's own traffic) |
 | `state` | `site, peer, expect: {class: transport}` | `/state` shows each class on that transport |
 | `wait_class` | `site, peer, class, path` (a transport or `null`), `timeout`, optional `record, since, min, reason` | `/state` shows that path (and the reason contains `reason`) within the timeout, and no sooner than `min` |
 | `hold_class` | `site, peer, class, path, seconds` | the class stays on that path the whole time |
 | `impair` | `site, transport, profile` | always; sets a mark named `impair` |
 | `clear` | optional `site, transport` | always; back to baseline, sets a mark named `clear` |
-| `flap` | `site, transport, profile, on, off, cycles` | always; alternates the profile and baseline |
+| `flap` | `site, transport, profile, on_s, off_s, cycles` | always; alternates the profile (`on_s` seconds) and baseline (`off_s` seconds). Not `on` and `off`: YAML 1.1 reads those unquoted keys as booleans |
 | `chaos` | `site, profiles, every, hold, seconds, seed` | always; every `every` s applies a random profile to one random transport for `hold` s (seeded, so runs repeat) |
 | `switches_mark` / `switches_check` | `site, peer, class`, `max` | the class's `switches` counter grew by at most `max` |
 | `qos` | `mode, sites` | always |
@@ -2737,11 +2738,14 @@ A `Lab` class that every step goes through, so tests can swap in a `FakeLab`:
 
 Runner rules:
 
-1. Before each scenario: clear every impairment, `qos on` on every edge, push `intents/intent.yaml` if something else is pushed, unpause ctl, and wait (up to 45 s) until every class on every edge is on its preferred path. `keep_state_from: S08` skips this and continues from the end of S08 (S08 must have passed).
+1. Before each scenario: clear every impairment, `qos on` on every edge, push `intents/intent.yaml` if something else is pushed, unpause ctl, and wait (up to 45 s) until every class on every edge is on its preferred path. The wait only happens when the topology runs the agents (`LAB_AGENT: "1"` on every edge), so phase 8 can run the scenarios that don't need them. `keep_state_from: S08` skips this and continues from the end of S08 (S08 must have passed, just before it in the same run).
 2. `wait_*` steps poll every 100 ms. `record: name` stores the measured seconds, measured from the mark named in `since` (default: the most recent `impair`, `clear` or `push_intent` mark).
 3. A failed step fails the scenario and skips its remaining steps. `cleanup` always runs.
 4. Scenarios run in file order. `destructive: true` scenarios must be last in their group; the runner refuses otherwise.
 5. Output: `reports/scenarios-<group>.md` (table: id, title, PASS/FAIL, duration, recorded values, first failing step) and `reports/scenarios-<group>.json`.
+6. `--only S01,B02` picks scenarios by id from any group, in file order.
+7. After the run, even an interrupted one, clear every impairment, unpause ctl and republish the default intent if another was pushed.
+8. Loading checks names too: every node against the topology, every site, peer, class and transport against the intent, and the file's `defaults` against the intent's addresses (the runner takes addresses from the intent; `defaults` documents the commands). Any problem exits 3 before the lab is touched.
 
 `verify/scenarios.yaml` (complete; the core group runs from phase 9, break and slow from phases 10 and 12):
 
@@ -2847,7 +2851,7 @@ scenarios:
     group: core
     steps:
       - switches_mark: {site: br1, peer: hub, class: voice}
-      - flap: {site: br1, transport: mpls, profile: lossy, on: 2, off: 2, cycles: 8}
+      - flap: {site: br1, transport: mpls, profile: lossy, on_s: 2, off_s: 2, cycles: 8}
       - switches_check: {site: br1, peer: hub, class: voice, max: 2}
 
   - id: S11
@@ -3005,7 +3009,7 @@ Tasks:
 
 Commands: `make redeploy wait && make scenarios ONLY=S01,S02,S03,S05,S06`
 
-Acceptance check: those five pass (S06's `state` steps need the agent, so until phase 9 run S06 with only its `route_get` steps), a 30 s voice stream from br1 shows loss 0%, latency 7 to 10 ms, MOS at least 4.3, and `make test` passes with the runner and VoIP tests.
+Acceptance check: those five pass (S06's `state` steps need the agent, so until phase 9 run S06 with only its `route_get` steps: `--only S06` then fails at step 5, the first `state`), a 30 s voice stream from br1 shows loss 0%, latency 7 to 10 ms, MOS at least 4.3, and `make test` passes with the runner and VoIP tests.
 
 ### Phase 9: Edge agent (16 h)
 

@@ -1,0 +1,249 @@
+# Every scenario the lab must prove. `sdwan lab scenarios` runs them in file order.
+# Step vocabulary and timing rules: PROJECT_SPEC.md phase 8.
+# Every scenario starts from the baseline: all impairments cleared, QoS on, the
+# default intent pushed, and every class back on its preferred path.
+
+defaults:
+  dc_srv: 10.0.10.10
+  voice_src: {br1: 10.1.20.10, br2: 10.2.20.10}
+  data_src: {br1: 10.1.10.10, br2: 10.2.10.10}
+
+scenarios:
+  # ---------------------------------------------------------------- core ----
+  - id: S01
+    title: Underlay works per transport, and transports don't mix
+    group: core
+    steps:
+      - exec: {node: br1, cmd: "ping -c 3 -W 1 198.51.100.2", expect_rc: 0}
+      - exec: {node: br1, cmd: "ping -c 3 -W 1 203.0.113.2", expect_rc: 0}
+      - exec: {node: br1, cmd: "ip route get 203.0.113.2", expect_out: "dev eth3"}
+      - exec: {node: br1, cmd: "ip route show default", expect_out: "^$"}
+      - exec: {node: br1-host, cmd: "ip route get 10.0.10.10 from 10.1.20.10", expect_out: "dev eth1.20"}
+
+  - id: S02
+    title: Four IKEv2 tunnels with certificates, ESTABLISHED and INSTALLED
+    group: core
+    steps:
+      - wait_ike: {node: hub, conns: [br1-mpls, br1-inet, br2-mpls, br2-inet], state: ESTABLISHED, timeout: 30}
+      - exec: {node: hub, cmd: "swanctl --list-sas --noblock", expect_count: {regex: "INSTALLED, TUNNEL", min: 4}}
+      - exec: {node: br1, cmd: "swanctl --list-sas --noblock", expect_out: "AES_GCM_16-256/PRF_HMAC_SHA2_384/ECP_384"}
+
+  - id: S03
+    title: Overlay reachability, including branch to branch through the hub
+    group: core
+    steps:
+      - exec: {node: br1-host, cmd: "ping -c 3 -W 1 10.0.10.10", expect_rc: 0}
+      - exec: {node: br1-host, cmd: "ping -c 3 -W 1 10.2.10.10", expect_rc: 0}
+      - exec: {node: br2-host, cmd: "ping -c 3 -W 1 -I 10.2.20.10 10.1.20.10", expect_rc: 0}
+      - exec: {node: br1-host, cmd: "curl -s -m 3 http://10.0.10.10/", expect_out: "dc-srv"}
+
+  - id: S04
+    title: mpls carries plain ESP, inet carries ESP in UDP 4500
+    group: core
+    steps:
+      - capture: {node: isp-a, iface: eth2, filter: "ip proto 50", seconds: 3, min: 5}
+      - capture: {node: isp-a, iface: eth2, filter: "udp port 4500", seconds: 3, max: 0}
+      - capture: {node: isp-b, iface: eth2, filter: "udp port 4500", seconds: 3, min: 5}
+      - capture: {node: isp-b, iface: eth2, filter: "ip proto 50", seconds: 3, max: 0}
+
+  - id: S05
+    title: The trust boundary marks voice EF and the outer header carries it
+    group: core
+    steps:
+      - voip_start: {from: br1, stream: 5, seconds: 10}
+      - capture: {node: isp-a, iface: eth2, filter: "ip proto 50 and ip[1] & 0xfc == 0xb8", seconds: 3, min: 50}
+      - voip_check: {stream: 5, max_loss_pct: 0.5, min_mos: 4.3}
+
+  - id: S06
+    title: Each class uses its preferred transport
+    group: core
+    steps:
+      - route_get: {node: br1, dst: 10.0.10.10, mark: "0x100", expect_dev: vti-mpls}
+      - route_get: {node: br1, dst: 10.0.10.10, mark: "0x200", expect_dev: vti-mpls}
+      - route_get: {node: br1, dst: 10.0.10.10, mark: "0x300", expect_dev: vti-inet}
+      - route_get: {node: br1, dst: 10.0.10.10, mark: "0x400", expect_dev: vti-inet}
+      - state: {site: br1, peer: hub, expect: {voice: mpls, interactive: mpls, bulk: inet, default: inet}}
+      - state: {site: hub, peer: br1, expect: {voice: mpls, interactive: mpls, bulk: inet, default: inet}}
+
+  - id: S07
+    title: Blackout on mpls moves voice to inet in under 3 s
+    group: core
+    steps:
+      - voip_start: {from: br1, stream: 7, seconds: 20}
+      - sleep: 3
+      - impair: {site: br1, transport: mpls, profile: blackout}
+      - wait_class: {site: br1, peer: hub, class: voice, path: inet, timeout: 3, record: failover_s}
+      - wait_class: {site: hub, peer: br1, class: voice, path: inet, timeout: 3}
+      - voip_check: {stream: 7, max_gap_ms: 3000}
+
+  - id: S08
+    title: Brownout (10% loss) on mpls moves voice to inet in under 15 s
+    group: core
+    steps:
+      - impair: {site: br1, transport: mpls, profile: brownout}
+      - wait_class: {site: br1, peer: hub, class: voice, path: inet, timeout: 15, record: brownout_s,
+                     reason: sla_violation}
+
+  - id: S09
+    title: Voice returns to mpls only after the 30 s hold-down
+    group: core
+    keep_state_from: S08          # starts with voice on inet, brownout active
+    steps:
+      - clear: {site: br1, transport: mpls}
+      - hold_class: {site: br1, peer: hub, class: voice, path: inet, seconds: 25}
+      - wait_class: {site: br1, peer: hub, class: voice, path: mpls, timeout: 25, record: preempt_s,
+                     since: clear, min: 28, reason: preempt_preferred}
+
+  - id: S10
+    title: A flapping link causes at most 2 switches
+    group: core
+    steps:
+      - switches_mark: {site: br1, peer: hub, class: voice}
+      - flap: {site: br1, transport: mpls, profile: lossy, on_s: 2, off_s: 2, cycles: 8}
+      - switches_check: {site: br1, peer: hub, class: voice, max: 2}
+
+  - id: S11
+    title: Both paths out of SLA picks the best of the worst instead of dropping
+    group: core
+    steps:
+      - impair: {site: br1, transport: inet, profile: slow}
+      - impair: {site: br1, transport: mpls, profile: lossy}
+      - wait_class: {site: br1, peer: hub, class: voice, path: inet, timeout: 15,
+                     reason: "sla_violation:no_compliant_path"}
+      - exec: {node: br1-host, cmd: "ping -c 3 -W 2 -I 10.1.20.10 10.0.10.10", expect_rc: 0}
+
+  - id: S12
+    title: Branch to branch follows both edges' decisions through the hub
+    group: core
+    steps:
+      - impair: {site: br2, transport: mpls, profile: blackout}
+      - wait_class: {site: hub, peer: br2, class: voice, path: inet, timeout: 3}
+      - exec: {node: br1-host, cmd: "ping -c 3 -W 1 -I 10.1.20.10 10.2.20.10", expect_rc: 0}
+      - state: {site: br1, peer: hub, expect: {voice: mpls}}
+
+  - id: S13
+    title: QoS keeps voice clean on a congested link
+    group: core
+    steps:
+      - impair: {site: br1, transport: inet, profile: blackout}     # everything lands on mpls (20 Mbit/s)
+      - wait_class: {site: br1, peer: hub, class: bulk, path: mpls, timeout: 3}
+      - qos: {mode: "on", sites: [br1]}
+      - iperf: {from: br1, seconds: 20}
+      - voip_start: {from: br1, stream: 131, seconds: 15}
+      - sleep: 3
+      - voip_check: {stream: 131, max_loss_pct: 1.0, max_jitter_ms: 10, record: qos_on}
+      - qos: {mode: fifo, sites: [br1]}
+      - iperf: {from: br1, seconds: 20}
+      - voip_start: {from: br1, stream: 132, seconds: 15}
+      - sleep: 3
+      - voip_check: {stream: 132, record: qos_fifo}          # recorded for the report, no bound
+
+  - id: S14
+    title: No usable tunnel means drop, never clear text
+    group: core
+    steps:
+      - impair: {site: br1, transport: mpls, profile: blackout}
+      - impair: {site: br1, transport: inet, profile: blackout}
+      - wait_class: {site: br1, peer: hub, class: default, path: null, timeout: 3}
+      - exec: {node: br1-host, cmd: "ping -c 3 -W 1 10.0.10.10", expect_rc: 1}
+      - capture: {node: isp-a, iface: eth2, seconds: 3, max: 0,
+                  filter: "ip and not (ip proto 50 or udp port 500 or udp port 4500)",
+                  while: {node: br1-host, cmd: "ping -c 3 -W 1 10.0.10.10"}}
+      - counter: {node: br1, name: leak, max: 0}
+
+  # --------------------------------------------------------------- break ----
+  - id: B02
+    title: IKE proposal mismatch fails with NO_PROPOSAL_CHOSEN, the other tunnel keeps working
+    group: break
+    steps:
+      - exec: {node: br2, cmd: "sed -i '0,/proposals = aes256gcm16-prfsha384-ecp384/s//proposals = aes128gcm16-prfsha256-ecp256/' /etc/swanctl/swanctl.conf && swanctl --load-conns && swanctl --terminate --ike hub-mpls"}
+      - wait_log: {node: br2, file: /var/log/charon.log, regex: NO_PROPOSAL_CHOSEN, timeout: 20}
+      - wait_class: {site: br2, peer: hub, class: voice, path: inet, timeout: 5}
+      - exec: {node: br2-host, cmd: "ping -c 3 -W 1 10.0.10.10", expect_rc: 0}
+    cleanup:
+      - exec: {node: br2, cmd: "cp /lab/conf/swanctl.conf /etc/swanctl/swanctl.conf && swanctl --load-conns"}
+      - wait_ike: {node: hub, conns: [br2-mpls], state: ESTABLISHED, timeout: 30}
+
+  - id: B03
+    title: Controller down or broken intent, edges keep forwarding and steering
+    group: break
+    steps:
+      - docker: {cmd: pause, node: ctl}
+      - wait_policy: {site: br1, controller_ok: false, timeout: 20}
+      - impair: {site: br1, transport: mpls, profile: blackout}
+      - wait_class: {site: br1, peer: hub, class: voice, path: inet, timeout: 3}
+      - docker: {cmd: unpause, node: ctl}
+      - wait_policy: {site: br1, controller_ok: true, timeout: 20}
+      - push_intent: intents/demos/broken.yaml
+      - sleep: 15
+      - wait_policy: {site: br1, version: cff62cd70e29, timeout: 1}
+    cleanup:
+      - docker: {cmd: unpause, node: ctl}
+      - push_intent: intents/intent.yaml
+
+  - id: B04
+    title: A central policy change reaches the edges without a redeploy
+    group: break
+    steps:
+      - push_intent: intents/demos/voice-prefers-inet.yaml
+      - wait_policy: {site: br1, version: ba167990388b, timeout: 20, record: policy_s}
+      - wait_class: {site: br1, peer: hub, class: voice, path: inet, timeout: 20, since: push_intent,
+                     record: steer_s, reason: preempt_preferred}
+    cleanup:
+      - push_intent: intents/intent.yaml
+      - wait_class: {site: br1, peer: hub, class: voice, path: mpls, timeout: 25}
+
+  - id: B05
+    title: A forced CHILD_SA rekey (with PFS) loses no voice packets
+    group: break
+    steps:
+      - voip_start: {from: br1, stream: 55, seconds: 12}
+      - sleep: 3
+      - exec: {node: br1, cmd: "swanctl --rekey --child hub-mpls"}
+      - sleep: 3
+      - exec: {node: br1, cmd: "swanctl --list-sas --noblock", expect_out: "ESP:AES_GCM_16-256/ECP_384"}
+      - voip_check: {stream: 55, max_loss_pct: 0}
+
+  - id: B07
+    title: A PFS-only mismatch passes the first CHILD_SA and fails at rekey
+    group: break
+    steps:
+      - exec: {node: br2, cmd: "sed -i '0,/esp_proposals = aes256gcm16-ecp384/s//esp_proposals = aes256gcm16/' /etc/swanctl/swanctl.conf && swanctl --load-conns && swanctl --terminate --ike hub-mpls"}
+      - wait_ike: {node: br2, conns: [hub-mpls], state: ESTABLISHED, timeout: 30}
+      - exec: {node: br2, cmd: "swanctl --rekey --child hub-mpls"}
+      - wait_log: {node: br2, file: /var/log/charon.log, regex: NO_PROPOSAL_CHOSEN, timeout: 20}
+    cleanup:
+      - exec: {node: br2, cmd: "cp /lab/conf/swanctl.conf /etc/swanctl/swanctl.conf && swanctl --load-conns && swanctl --terminate --ike hub-mpls"}
+      - wait_ike: {node: hub, conns: [br2-mpls], state: ESTABLISHED, timeout: 30}
+
+  - id: B01
+    title: Revoking br2 cuts br2 off (IKE and controller) and nobody else
+    group: break
+    destructive: true             # the CA database keeps the revocation: `make pki redeploy` to undo
+    steps:
+      - host: bash scripts/revoke.sh br2
+      - exec: {node: hub, cmd: "swanctl --terminate --ike br2-mpls; swanctl --terminate --ike br2-inet"}
+      - wait_log: {node: br2, file: /var/log/charon.log, regex: AUTHENTICATION_FAILED, timeout: 30}
+      - sleep: 10
+      - exec: {node: hub, cmd: "swanctl --list-sas --noblock", expect_not: "br2-(mpls|inet): #\\d+, ESTABLISHED"}
+      - wait_policy: {site: br2, controller_ok: false, timeout: 20}
+      - exec: {node: br1-host, cmd: "ping -c 3 -W 1 10.0.10.10", expect_rc: 0}
+      - exec: {node: br2-host, cmd: "ping -c 3 -W 1 10.0.10.10", expect_rc: 1}
+
+  # ---------------------------------------------------------------- slow ----
+  - id: B06
+    title: Probes see a dead path in about 1 s, IKE DPD takes minutes
+    group: slow
+    steps:
+      - impair: {site: br1, transport: mpls, profile: blackout}
+      - wait_class: {site: br1, peer: hub, class: voice, path: inet, timeout: 3, record: probe_s}
+      - wait_ike: {node: br1, conns: [hub-mpls], state: not ESTABLISHED, timeout: 240, record: dpd_s,
+                   since: impair, min: 100}
+
+  - id: L01
+    title: Ten minutes of voice through random brownouts keeps MOS up
+    group: slow
+    steps:
+      - voip_start: {from: br1, stream: 1001, seconds: 600}
+      - chaos: {site: br1, profiles: [brownout, lossy, blackout], every: 60, hold: 20, seconds: 600, seed: 7}
+      - voip_check: {stream: 1001, min_mos: 4.0, max_gap_ms: 3000}

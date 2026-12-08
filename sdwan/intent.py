@@ -26,6 +26,8 @@ IKE_PORTS = (500, 4500)
 METRICS_HOST = "0.0.0.0"
 METRICS_PORT = 9101
 VOIP_METRICS_PORT = 9102
+VOIP_PORT = 5004  # the voice class matches it (app_classes.voice)
+IPERF_PORT = 5201  # the bulk class matches it (app_classes.bulk)
 HOST_OCTET = 10  # the host on every LAN: br1-host 10.1.10.10, dc-srv 10.0.10.10, ctl 10.0.20.10
 PROBE_DSCP = "cs6"  # probes ride the priority queue, like BFD (W37)
 RULE_PREF_LOCAL = 900  # this site's own prefixes use main
@@ -482,7 +484,7 @@ def lint(data: Any) -> list[str]:
 
 
 # ---- Loading -----------------------------------------------------------------------
-class _UniqueKeyLoader(yaml.SafeLoader):
+class UniqueKeyLoader(yaml.SafeLoader):
     """SafeLoader that refuses duplicate keys instead of keeping the last one."""
 
     def construct_mapping(self, node, deep=False):
@@ -499,7 +501,7 @@ class _UniqueKeyLoader(yaml.SafeLoader):
 
 def loads(text: str, source: str = "intent.yaml") -> Intent:
     try:
-        data = yaml.load(text, Loader=_UniqueKeyLoader)  # a SafeLoader subclass
+        data = yaml.load(text, Loader=UniqueKeyLoader)  # a SafeLoader subclass
     except yaml.YAMLError as exc:
         raise IntentError([f"intent: YAML does not parse: {' '.join(str(exc).split())}"]) from exc
     problems = lint(data)

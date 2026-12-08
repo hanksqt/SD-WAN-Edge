@@ -108,3 +108,15 @@ Why the mask is 0xf00 (W11): VTI keys are 11 to 22 and class marks 0x100 to 0x40
 Why QoS matches the outer DSCP and not the mark (W34): the spec guessed the mark might not survive encryption. I checked with a throwaway nft counter table in br1's postrouting: outer ESP leaving eth2 carried mark 0x100 for a voice ping, and UDP 4500 leaving eth3 carried 0x400 for a default ping. So on kernel 6.18 the inner class mark does survive, and it's not the VTI key. I kept the DSCP match anyway. A `set_mark_out` on an SA would overwrite the mark, and the outer DSCP is what the ISP sees.
 
 What `ip route get ... mark` asks: "if a packet with this mark arrived on this interface from this source, which table and device would the policy rules pick". It's a dry run of the rule walk, not of nftables, so it shows the routing half of classification. The capture and the tc counters show the other half: the mark and DSCP the edge really set.
+
+## Phase 8: VoIP tool and the scenario runner (2026-12-08)
+
+A 30 s stream from br1-host's voice address to dc-srv: 1500 of 1500 packets, 0% loss, 8.24 ms one-way latency, 0.99 ms jitter, MOS 4.4. The latency is the mpls baseline (4 ms per ISP hop, two hops) plus a little, and voice rides mpls, so that's what it should be. S01, S02, S03 and S05 passed on the first live run, and S06's four route checks passed (its `state` steps wait for the agent in phase 9).
+
+The scenario file in the spec had a bug that only a validator could find. S10's flap step was `{on: 2, off: 2}`, and YAML 1.1 reads unquoted `on` and `off` as true and false, so the step had keys True and False and no durations. I renamed them `on_s` and `off_s`. The loader now says why when it sees a boolean key.
+
+S06's route checks had the same problem as phase 7's: `ip route get 10.0.10.10 mark 0x100` on br1 answers `vti-inet` whatever the mark, because rule 950 catches the edge's own traffic first. `route_get` now asks as forwarded traffic from the site's first LAN host.
+
+The runner's reset waits for every class to be on its preferred path, which needs the agents. Until phase 9 there are none, so the wait only happens when the topology sets `LAB_AGENT: "1"` on every edge. Without that, a scenario that reads `/state` fails on its own step, which is the honest answer.
+
+I capped the VoIP receiver at a day of seqs per stream and 1024 streams. Without that, one forged packet with seq 4 billion would make it allocate a 512 MB bitmap.

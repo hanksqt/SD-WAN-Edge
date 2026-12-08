@@ -41,3 +41,16 @@ def running(timeout: float = 30) -> set[str]:
     if r.returncode != 0:
         raise DockerError(f"docker ps failed: {r.stderr.strip()}")
     return {n[len(PREFIX) :] for n in r.stdout.split() if n.startswith(PREFIX)}
+
+
+CONTAINER_CMDS = ("pause", "unpause")
+ALREADY = ("is already paused", "is not paused")  # rc 1, but the container is where we wanted it
+
+
+def container(cmd: str, node: str, timeout: float = 30) -> None:
+    """`docker pause` or `docker unpause` clab-sdwan-<node>. Already there counts as done."""
+    if cmd not in CONTAINER_CMDS:
+        raise ValueError(f"docker {cmd}: only {' and '.join(CONTAINER_CMDS)}")
+    r = _docker([cmd, f"{PREFIX}{node}"], timeout)
+    if r.returncode != 0 and not any(a in r.stderr for a in ALREADY):
+        raise DockerError(f"docker {cmd} {PREFIX}{node} failed: {r.stderr.strip()}")

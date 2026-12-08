@@ -10,7 +10,7 @@ import argparse
 import json
 import sys
 
-from .intent import Intent, IntentError, load
+from .intent import VOIP_METRICS_PORT, VOIP_PORT, Intent, IntentError, load
 
 DEFAULT_INTENT = "intents/intent.yaml"
 CHECKS = ["underlay", "ike", "overlay", "classes"]
@@ -70,6 +70,31 @@ def cmd_policy(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_voip_send(args: argparse.Namespace) -> int:
+    from . import voip
+
+    try:
+        sent = voip.send(args.dst, args.port, args.src, args.stream, args.pps, args.size, args.duration)
+    except (ValueError, OSError) as exc:
+        print(f"sdwan voip send: {exc}", file=sys.stderr)
+        return 2
+    print(
+        f"stream {args.stream}: sent {sent} of {round(args.duration * args.pps)} packets to {args.dst}:{args.port}"
+    )
+    return 0
+
+
+def cmd_voip_recv(args: argparse.Namespace) -> int:
+    from . import voip
+
+    try:
+        voip.recv(args.port, args.metrics_port)
+    except OSError as exc:
+        print(f"sdwan voip recv: {exc}", file=sys.stderr)
+        return 2
+    return 0
+
+
 def _labctl(name: str):
     """A handler from sdwan.labctl.cli, imported only when a lab command runs."""
 
@@ -124,17 +149,17 @@ def build_parser() -> argparse.ArgumentParser:
 
     voip = sub.add_parser("voip", help="VoIP-like stream sender and receiver")
     vsub = voip.add_subparsers(dest="voip_cmd", metavar="COMMAND", required=True)
-    p = _leaf(vsub, "send", "send a VoIP-like stream", "voip send")
+    p = _leaf(vsub, "send", "send a VoIP-like stream", "voip send", func=cmd_voip_send)
     p.add_argument("--dst", required=True, metavar="IP")
     p.add_argument("--stream", required=True, type=int, metavar="N")
-    p.add_argument("--port", type=int, default=5004)
+    p.add_argument("--port", type=int, default=VOIP_PORT)
     p.add_argument("--src", metavar="IP")
     p.add_argument("--pps", type=int, default=50)
     p.add_argument("--size", type=int, default=172)
     p.add_argument("--duration", type=int, default=30, metavar="SECONDS")
-    p = _leaf(vsub, "recv", "receive streams, serve results over HTTP", "voip recv")
-    p.add_argument("--port", type=int, default=5004)
-    p.add_argument("--metrics-port", type=int, default=9102)
+    p = _leaf(vsub, "recv", "receive streams, serve results over HTTP", "voip recv", func=cmd_voip_recv)
+    p.add_argument("--port", type=int, default=VOIP_PORT)
+    p.add_argument("--metrics-port", type=int, default=VOIP_METRICS_PORT)
 
     probe = sub.add_parser("probe", help="SLA probes")
     psub = probe.add_subparsers(dest="probe_cmd", metavar="COMMAND", required=True)
@@ -154,20 +179,36 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--timeout", type=int, default=300, metavar="SECONDS")
     p = _leaf(lsub, "check", "run one group of base checks", "lab check", [common], func=_labctl("cmd_check"))
     p.add_argument("check", choices=CHECKS)
-    p = _leaf(lsub, "state", "print an edge agent's /state", "lab state", [common])
+    p = _leaf(lsub, "state", "print an edge agent's /state", "lab state", [common], func=_labctl("cmd_state"))
     p.add_argument("site")
-    p = _leaf(lsub, "impair", "apply an impairment profile", "lab impair", [common])
+    p = _leaf(
+        lsub, "impair", "apply an impairment profile", "lab impair", [common], func=_labctl("cmd_impair")
+    )
     p.add_argument("site")
     p.add_argument("transport")
     p.add_argument("profile", choices=PROFILES)
-    p = _leaf(lsub, "qos", "switch WAN QoS on the edges", "lab qos", [common])
+    p = _leaf(lsub, "qos", "switch WAN QoS on the edges", "lab qos", [common], func=_labctl("cmd_qos"))
     p.add_argument("mode", choices=QOS_MODES)
     p.add_argument("--sites", default="hub,br1,br2", help="comma separated")
-    p = _leaf(lsub, "push-intent", "publish an intent to the controller", "lab push-intent", [common])
+    p = _leaf(
+        lsub,
+        "push-intent",
+        "publish an intent to the controller",
+        "lab push-intent",
+        [common],
+        func=_labctl("cmd_push_intent"),
+    )
     p.add_argument("file", metavar="FILE")
-    p = _leaf(lsub, "scenarios", "run scenarios and write a report", "lab scenarios", [common])
+    p = _leaf(
+        lsub,
+        "scenarios",
+        "run scenarios and write a report",
+        "lab scenarios",
+        [common],
+        func=_labctl("cmd_scenarios"),
+    )
     p.add_argument("--group", choices=GROUPS, default="core")
-    p.add_argument("--only", metavar="IDS", help="comma separated, e.g. S01,S07")
+    p.add_argument("--only", metavar="IDS", help="comma separated, e.g. S01,S07 (any group, file order)")
     p.add_argument("--report", default="reports/scenarios.md", metavar="F")
 
     return parser

@@ -134,7 +134,7 @@ topology:
         - lab/common.sh:/lab/common.sh:ro
         - lab/nodes/dcsrv:/lab/node:ro
       env:
-        LAB_VOIP: "0"
+        LAB_VOIP: "1"
       cmd: bash /lab/node/start.sh
 
     ctl:

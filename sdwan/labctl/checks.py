@@ -71,6 +71,11 @@ def xfrm_policies(out: str) -> list[dict]:
     return pols
 
 
+def counter_cmd(name: str) -> str:
+    """Read one of the edge's named nftables counters (table inet sdwan, nftables.nft.j2)."""
+    return f"nft list counter inet sdwan {name}"
+
+
 def nft_counter_packets(out: str) -> int | None:
     m = re.search(r"\bpackets (\d+)", out)
     return int(m.group(1)) if m else None
@@ -342,7 +347,7 @@ def overlay(lab: Lab) -> list[Result]:
 
     bad = []
     for site in lab.edges:
-        n = nft_counter_packets(lab.exec(site, "nft list counter inet sdwan leak")[1])
+        n = nft_counter_packets(lab.exec(site, counter_cmd("leak"))[1])
         if n != 0:
             bad.append(f"{site}: {n}")
     res.append(Result("the LAN-to-WAN leak counter is 0 on every edge", not bad, "; ".join(bad)))
@@ -350,7 +355,7 @@ def overlay(lab: Lab) -> list[Result]:
 
 
 # ---- Classes and QoS (phase 7) ---------------------------------------------------------
-def _lan_probe(lab: Lab, site: str) -> tuple[str, str]:
+def lan_probe(lab: Lab, site: str) -> tuple[str, str]:
     """(LAN interface, host address) of the site's first LAN: what `ip route get ... iif` needs.
     Without iif, `ip route get` simulates the edge's own traffic, which rule 950 (W27)
     sends to the default class table whatever the mark."""
@@ -383,7 +388,7 @@ def classes(lab: Lab) -> list[Result]:
 
     bad, n = [], 0
     for site in lab.edges:
-        iif, src = _lan_probe(lab, site)
+        iif, src = lan_probe(lab, site)
         devs = {(t.peer, t.transport): t.dev for t in it.tunnels(site)}
         for peer in it.peers_of(site):
             dst = dc if not it.is_hub(site) else it.host(peer, DATA_ZONE)
