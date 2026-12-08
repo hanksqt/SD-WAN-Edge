@@ -120,3 +120,15 @@ S06's route checks had the same problem as phase 7's: `ip route get 10.0.10.10 m
 The runner's reset waits for every class to be on its preferred path, which needs the agents. Until phase 9 there are none, so the wait only happens when the topology sets `LAB_AGENT: "1"` on every edge. Without that, a scenario that reads `/state` fails on its own step, which is the honest answer.
 
 I capped the VoIP receiver at a day of seqs per stream and 1024 streams. Without that, one forged packet with seq 4 billion would make it allocate a 512 MB bitmap.
+
+## Phase 9: the edge agent (2026-12-08)
+
+All eight phase 9 scenarios (S04, S06 to S12) passed on the first live run. S07's failover was 2.34 s against a 3 s limit, which made me check the spec's timing table, and it was wrong.
+
+The table said a blackout is "5 lost probes = 1.0 s, plus up to 1 s to the next evaluation". But a probe only counts as lost when its 1 s timeout runs out. The fifth probe goes out 0.8 s after the first, so the window flips to down 1.8 to 2.2 s after the blackout starts. Add up to a second waiting for the next decision round and the switch lands anywhere from 1.8 to 3.2 s. S07 would have failed now and then.
+
+I didn't want to loosen the limit, so the agent now runs a down-only round every 100 ms between the 1 s rounds. It only evaluates classes whose current path is down, which is the one case with no hysteresis, the same way real SD-WAN reroutes the moment BFD goes down. Classes on a path that's up aren't touched, so a brownout still needs three full rounds. Three S07 runs after the change: 1.83, 2.03 and 2.24 s.
+
+Recovery (S09) took 36 to 37 s, a bit more than the spec's 30 to 36. The losses take up to 6 s to leave the window (5 s of window plus the last lost probe's timeout), then the 30 s hold-down, then up to a second to the next round.
+
+At boot the first decision often puts voice and interactive on inet with `initial:no_compliant_path`. The probers start before IKE has finished, so the first window has a few losses and nothing meets voice's 1% loss SLA. About 35 s later the preempt rule moves them back to mpls. I left it: nothing is dropped, and the runner's reset waits up to 45 s for every class to be on its preferred path. Waiting for the tunnels before probing would hide a real problem if a tunnel never came up.

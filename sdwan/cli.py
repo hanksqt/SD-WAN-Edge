@@ -95,6 +95,43 @@ def cmd_voip_recv(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_agent(args: argparse.Namespace) -> int:
+    from .agent.main import run_agent
+
+    return run_agent(args.config)
+
+
+def cmd_probe_once(args: argparse.Namespace) -> int:
+    """Probe a peer's responder a few times. 0 if any probe was answered, 1 if none, 2 on errors."""
+    import socket
+
+    from .agent.probe import TOS_CS6, send_probe
+
+    if not 0 <= args.tunnel <= 0xFFFF or args.count < 1:
+        print("sdwan probe once: --tunnel must be 0 to 65535 and --count at least 1", file=sys.stderr)
+        return 2
+    try:
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    except OSError as exc:
+        print(f"sdwan probe once: {exc}", file=sys.stderr)
+        return 2
+    answered = 0
+    try:
+        sock.setsockopt(socket.IPPROTO_IP, socket.IP_TOS, TOS_CS6)
+        sock.bind((args.src, 0))
+        for seq in range(1, args.count + 1):
+            rtt = send_probe(sock, (args.dst, args.port), args.tunnel, seq)
+            answered += rtt is not None
+            print(f"seq {seq}: " + (f"{rtt:.2f} ms" if rtt is not None else "timeout"))
+    except OSError as exc:
+        print(f"sdwan probe once: {exc}", file=sys.stderr)
+        return 2
+    finally:
+        sock.close()
+    print(f"{answered} of {args.count} answered")
+    return 0 if answered else 1
+
+
 def _labctl(name: str):
     """A handler from sdwan.labctl.cli, imported only when a lab command runs."""
 
@@ -136,7 +173,7 @@ def build_parser() -> argparse.ArgumentParser:
     _intent_arg(p)
     p.add_argument("--site", help="one site (default: every site)")
 
-    p = _leaf(sub, "agent", "run the edge agent", "agent")
+    p = _leaf(sub, "agent", "run the edge agent", "agent", func=cmd_agent)
     p.add_argument("--config", required=True, metavar="F", help="agent.json")
 
     p = _leaf(sub, "controller", "serve per-site policy over mutual TLS", "controller")
@@ -163,7 +200,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     probe = sub.add_parser("probe", help="SLA probes")
     psub = probe.add_subparsers(dest="probe_cmd", metavar="COMMAND", required=True)
-    p = _leaf(psub, "once", "send a few probes and print the RTTs", "probe once")
+    p = _leaf(psub, "once", "send a few probes and print the RTTs", "probe once", func=cmd_probe_once)
     p.add_argument("--src", required=True, metavar="IP")
     p.add_argument("--dst", required=True, metavar="IP")
     p.add_argument("--port", type=int, default=4790)

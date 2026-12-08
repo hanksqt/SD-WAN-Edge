@@ -38,9 +38,7 @@ COMMANDS = [
 # One valid invocation per command that isn't built yet. Each phase removes the
 # commands it implements from this list.
 NOT_BUILT = [
-    ["agent", "--config", "agent.json"],
     ["controller", "--intent", "i.yaml", "--ca", "ca", "--cert", "c", "--key", "k"],
-    ["probe", "once", "--src", "10.255.11.2", "--dst", "10.255.11.1"],
 ]
 
 

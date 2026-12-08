@@ -24,7 +24,7 @@ topology:
       env:
         LAB_IFACES: eth1 eth2 eth3 eth4
         LAB_IPSEC: "1"
-        LAB_AGENT: "0"
+        LAB_AGENT: "1"
       sysctls:
         net.ipv4.ip_forward: 1
         net.ipv4.conf.all.rp_filter: 0
@@ -44,7 +44,7 @@ topology:
       env:
         LAB_IFACES: eth1 eth2 eth3
         LAB_IPSEC: "1"
-        LAB_AGENT: "0"
+        LAB_AGENT: "1"
       sysctls:
         net.ipv4.ip_forward: 1
         net.ipv4.conf.all.rp_filter: 0
@@ -64,7 +64,7 @@ topology:
       env:
         LAB_IFACES: eth1 eth2 eth3
         LAB_IPSEC: "1"
-        LAB_AGENT: "0"
+        LAB_AGENT: "1"
       sysctls:
         net.ipv4.ip_forward: 1
         net.ipv4.conf.all.rp_filter: 0

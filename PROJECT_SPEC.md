@@ -33,6 +33,7 @@ My workspace can't create network namespaces or load IPsec state, so nothing tha
 | VoIP stream statistics and MOS | Tested | Loss, longest gap, duplicates, latency, jitter; MOS values checked |
 | strongSwan option names and defaults | Checked against the docs | The `swanctl.conf(5)`, `strongswan.conf(5)` and `swanctl(8)` man pages from Ubuntu 24.04's strongSwan 5.9.13 packages, and strongSwan's route-based VPN page. Which plugin ships in which package was read from the `.deb` files |
 | WSL kernel features (VTI, ESP, AES-GCM, IFB, netem, HTB, u32, VLAN, nftables) | Checked | Microsoft's WSL 6.6.107.1 kernel config, then the build workstation's running 6.18.58.1 kernel (`/proc/config.gz` and `modules.dep`): every module in W1 is there as a loadable module, nft `exthdr`, `rt` and `objref` are built in, still no XFRM interfaces and no ChaCha20-Poly1305 |
+| Phase 9 agent: S04 and S06 to S12 pass; failover 1.83 to 2.24 s, brownout 4.88 and 4.98 s, preempt 35.96 and 36.97 s | Tested | `make scenarios ONLY=S04,S06,S07,S08,S09,S10,S11,S12` on the build workstation |
 | Phase 8 VoIP tool and runner: S01, S02, S03, S05 and S06's route checks, a 30 s stream at 0% loss, 8.2 ms, MOS 4.4 | Tested | `make scenarios ONLY=S01,S02,S03,S05` on the build workstation |
 | Phase 5 and 6 base checks: underlay, ike, overlay | Tested | `sdwan lab check underlay`, `ike` and `overlay` all PASS on the build workstation, both transports, both branches |
 | Topology, Makefile, workflows, scenarios file | Checked | YAML parses, the 10 links and 9 management IPs match the tables in section 2.3, every address in the intent appears in the tables, `make -n` runs every target |
@@ -312,9 +313,9 @@ Statistics per tunnel (tested, `stats.py`):
 1. `loss_pct` = lost / sent, over the window.
 2. `rtt_ms` = mean RTT of the answered probes.
 3. `jitter_ms` = mean absolute difference between consecutive RTTs (a simple IPDV).
-4. `up` = false once the last 5 probes in a row are lost (1 second). That is the blackout detector.
+4. `up` = false once the last 5 probes in a row are lost. That is the blackout detector. A probe only counts as lost when its 1 s timeout expires, and the fifth is sent 0.8 s after the first, so a blackout is detected 1.8 to 2.2 s after it starts (measured in phase 9), not 1 s.
 
-Decision per (peer site, class), every 1 s (tested, `decide.py`):
+Decision per (peer site, class), every 1 s (tested, `decide.py`). Between those rounds, every 100 ms, a down-only round evaluates just the classes whose current path is down, so leaving a dead path doesn't wait for the next full round. Classes on a path that is up aren't evaluated there, so SLA violations still count once per full round:
 
 1. A path that is down is never used.
 2. A path is compliant if it's up and meets every threshold of the class's SLA.
@@ -327,9 +328,9 @@ Expected timings, which the scenarios assert:
 
 | Event | Detection | Expected switch time | Asserted limit |
 |---|---|---|---|
-| Blackout | 5 lost probes = 1.0 s, plus up to 1 s to the next evaluation | 1 to 2 s | 3 s |
+| Blackout | the fifth lost probe times out 1.8 to 2.2 s in, and the next down-only round (100 ms) acts on it | 1.8 to 2.3 s (measured 1.83 to 2.24) | 3 s |
 | Brownout, 10% loss | 1% threshold is crossed after 1 lost probe in the window, then 3 evaluations | 4 to 8 s | 15 s |
-| Recovery | Losses age out of the 5 s window, then 30 s of continuous compliance (hold-down) | 30 to 36 s after the fault clears | between 28 and 45 s |
+| Recovery | Losses age out of the 5 s window (up to 6 s, counting the last lost probe's timeout), then 30 s of continuous compliance (hold-down), then up to 1 s to the next round | 35 to 37 s after the fault clears (measured 35.96 and 36.97) | between 28 and 45 s |
 
 ### 2.8 IPsec design
 
@@ -3364,12 +3365,13 @@ def run_responder(port: int, tos: int, stop: threading.Event) -> None:
 Agent loop:
 
 1. One `ProbeTracker` and `ProbeWindow(window=25, down_after=5)` per (peer, transport). One prober thread per tunnel sends from the local VTI address to the peer's VTI address, UDP 4790, TOS 0xC0, every 200 ms, timeout 1000 ms. One responder thread on 0.0.0.0:4790 with TOS 0xC0.
-2. Every 1000 ms, `tick(now)` with a monotonic clock:
+2. Every 1000 ms, `tick(now)` with a monotonic clock, and every 100 ms in between, `tick(now, down_only=True)`, which only evaluates classes whose current path is down (section 2.7). Without it a blackout switch takes 1.8 to 3.2 s and S07's 3 s limit fails on some runs:
    1. During the first `warmup_s` (3 s) do nothing. The bootstrap routes from `network.sh` carry traffic.
    2. For each peer, take each tunnel's `PathStats`. For each class, call `decide(prefer, Sla(**sla), stats, state, now, violation_evals=3, preempt_hold_s=30)` with the current policy.
    3. If the decision changed the path, call `RouteProgrammer.apply(class table, peer prefixes, VTI or None)`. If that raises, put the class state back to the old path so the next round retries.
    4. Count a switch only when moving from one path to another (not the first decision), and append one JSON line per change to `/var/log/sdwan/decisions.jsonl`.
 3. A policy poller thread (phase 10), an IKE poller thread (every 5 s), and the metrics server on 0.0.0.0:9101 (nftables only lets eth0 reach it).
+4. At boot the probers start before the tunnels finish coming up, so the first window holds a few losses and the first decision (3 s in) often puts voice and interactive on inet with `initial:no_compliant_path`. The preempt rule brings them back about 35 s later. That's safe (nothing is dropped), and the runner's reset waits up to 45 s for it.
 4. SIGTERM stops everything. An exception in one round is logged and the loop carries on.
 
 What `/state` returns on br1 just after an mpls blackout (from a simulation of the agent with these exact modules, timestamps and RTTs illustrative):
