@@ -10,7 +10,7 @@ import re
 from dataclasses import dataclass
 
 from ..agent.ike import LIST_SAS, parse_list_sas, tunnel_up
-from ..intent import MGMT_IF
+from ..intent import MARK_MASK, MGMT_IF, RULE_PREF_CLASS, RULE_PREF_LO, RULE_PREF_LOCAL, tos
 from .lab import DATA_ZONE, DC_SRV_PAGE, SERVER_ZONE, VOICE_ZONE, Lab
 
 PING_COUNT = 10  # 2 s at 0.2 s per probe
@@ -90,6 +90,40 @@ STRONGSWAN_ALG = {
 def ike_alg_line(proposals: str) -> str:
     """aes256gcm16-prfsha384-ecp384 -> AES_GCM_16-256/PRF_HMAC_SHA2_384/ECP_384."""
     return "/".join(STRONGSWAN_ALG.get(k, k.upper()) for k in proposals.split("-"))
+
+
+def ip_rules(out: str) -> dict[int, frozenset]:
+    """`ip rule` as {pref: {(key, value), ...}}, `from all` dropped: token order varies."""
+    rules = {}
+    for line in out.splitlines():
+        m = re.match(r"(\d+):\s+(.*)", line.strip())
+        if m:
+            toks = m.group(2).split()
+            pairs = {(toks[i], toks[i + 1]) for i in range(0, len(toks) - 1, 2)}
+            rules[int(m.group(1))] = frozenset(pairs - {("from", "all")})
+    return rules
+
+
+def _kbit(text: str) -> int:
+    m = re.fullmatch(r"(\d+(?:\.\d+)?)(bit|Kbit|Mbit|Gbit)", text)
+    if not m:
+        raise ValueError(f"not a tc rate: {text}")
+    return round(float(m.group(1)) * {"bit": 0.001, "Kbit": 1, "Mbit": 1000, "Gbit": 1000000}[m.group(2)])
+
+
+def tc_classes(out: str) -> dict[str, dict]:
+    """`tc -s class show dev X` HTB classes as {"1:10": {"rate": kbit, "ceil": kbit, "pkts": n}}."""
+    classes = {}
+    for block in re.split(r"\n(?=class )", out):
+        m = re.match(r"class htb (\S+) .*?\brate (\S+) ceil (\S+)", block)
+        if m:
+            sent = re.search(r"Sent \d+ bytes (\d+) pkt", block)
+            classes[m.group(1)] = {
+                "rate": _kbit(m.group(2)),
+                "ceil": _kbit(m.group(3)),
+                "pkts": int(sent.group(1)) if sent else 0,
+            }
+    return classes
 
 
 def rtt_bounds(base_ms: float) -> tuple[float, float]:
@@ -315,4 +349,139 @@ def overlay(lab: Lab) -> list[Result]:
     return res
 
 
-CHECKS = {"underlay": underlay, "ike": ike, "overlay": overlay}
+# ---- Classes and QoS (phase 7) ---------------------------------------------------------
+def _lan_probe(lab: Lab, site: str) -> tuple[str, str]:
+    """(LAN interface, host address) of the site's first LAN: what `ip route get ... iif` needs.
+    Without iif, `ip route get` simulates the edge's own traffic, which rule 950 (W27)
+    sends to the default class table whatever the mark."""
+    lan = lab.intent.site(site)["lans"][0]
+    return lan["name"], lab.intent.host(site, lan["zone"])
+
+
+def expected_rules(lab: Lab, site: str) -> dict[int, frozenset]:
+    it = lab.intent
+    A = it.data["app_classes"]
+    o = it.data["overlay"]
+    rules = {
+        RULE_PREF_LOCAL: frozenset({("to", it.site(site)["summary"]), ("lookup", "main")}),
+        RULE_PREF_LO: frozenset(
+            {("iif", "lo"), ("to", o["fail_closed"]), ("lookup", str(A[it.classes[-1]]["table"]))}
+        ),
+    }
+    for i, c in enumerate(it.classes):
+        rules[RULE_PREF_CLASS + i] = frozenset(
+            {("fwmark", f"{A[c]['mark']:#x}/{MARK_MASK:#x}"), ("lookup", str(A[c]["table"]))}
+        )
+    return rules
+
+
+def classes(lab: Lab) -> list[Result]:
+    it = lab.intent
+    A, Q, T = it.data["app_classes"], it.data["qos"], it.data["transports"]
+    dc = it.host(it.hub, SERVER_ZONE)
+    res = []
+
+    bad, n = [], 0
+    for site in lab.edges:
+        iif, src = _lan_probe(lab, site)
+        devs = {(t.peer, t.transport): t.dev for t in it.tunnels(site)}
+        for peer in it.peers_of(site):
+            dst = dc if not it.is_hub(site) else it.host(peer, DATA_ZONE)
+            for c in it.classes:
+                want = devs[(peer, A[c]["prefer"][0])]
+                out = lab.exec(site, f"ip route get {dst} from {src} iif {iif} mark {A[c]['mark']:#x}")[1]
+                n += 1
+                if route_dev(out) != want:
+                    bad.append(f"{site} {c} to {dst}: dev {route_dev(out)}, want {want}")
+    res.append(Result(f"each class routes to its preferred transport ({n} lookups)", not bad, "; ".join(bad)))
+
+    bad = []
+    for site in lab.edges:
+        got = ip_rules(lab.exec(site, "ip rule")[1])
+        want_rules = expected_rules(lab, site)
+        for pref, want in want_rules.items():
+            if got.get(pref) != want:
+                bad.append(f"{site} pref {pref}: {sorted(got.get(pref, ()))}")
+        kernel = ({("lookup", "main")}, {("lookup", "default")})  # 32766 and 32767
+        extra = sorted(
+            p for p in got if p >= RULE_PREF_LOCAL and p not in want_rules and got[p] not in kernel
+        )
+        if extra:
+            bad.append(f"{site} unexpected prefs {extra}")
+    res.append(
+        Result(
+            "policy rules 900, 950 and one per class mark are installed as rendered", not bad, "; ".join(bad)
+        )
+    )
+
+    bad = []
+    for site in lab.edges:
+        for t in it.transports:
+            wan = it.site(site)["wan"][t]
+            kbit = wan["shape_mbps"] * 1000
+            got = tc_classes(lab.exec(site, f"tc -s class show dev {wan['interface']}")[1])
+            want = {"1:1": (kbit, kbit)}
+            want |= {
+                f"1:{q['classid']}": (kbit * q["rate_pct"] // 100, kbit * q["ceil_pct"] // 100)
+                for q in Q.values()
+            }
+            have = {k: (v["rate"], v["ceil"]) for k, v in got.items()}
+            if have != want:
+                bad.append(f"{site} {wan['interface']}: {have}")
+    res.append(
+        Result("HTB classes on every WAN have the rendered rates and ceilings", not bad, "; ".join(bad))
+    )
+
+    voice = next(c for c in it.classes if A[c]["match"].get("zones"))
+    voice_q = f"1:{Q[voice]['classid']}"
+    ef = f"ip[1] & 0xfc == {tos(A[voice]['dscp']):#04x}"
+    bad, seen = [], []
+    for b in it.branches:
+        t = A[voice]["prefer"][0]
+        node, port = T[t]["isp"]["node"], T[t]["isp"]["ports"][b]
+        wan_if = it.site(b)["wan"][t]["interface"]
+        before = tc_classes(lab.exec(b, f"tc -s class show dev {wan_if}")[1]).get(voice_q, {}).get("pkts", 0)
+        ping = (lab.host_of(b), f"ping -c 5 -i 0.2 -Q 0 -I {it.host(b, VOICE_ZONE)} {dc}")
+        n = lab.capture(node, port, f"{encap_filter(T[t]['encap'])} and {ef}", 3, while_=ping)
+        after = tc_classes(lab.exec(b, f"tc -s class show dev {wan_if}")[1]).get(voice_q, {}).get("pkts", 0)
+        seen.append(f"{b}: {n} on {node} {port}, {voice_q} +{after - before}")
+        if n < 3 or after - before < 3:
+            bad.append(seen[-1])
+    res.append(
+        Result(
+            f"voice leaves with outer DSCP {A[voice]['dscp']} and lands in {voice_q} (S05)",
+            not bad,
+            _summary(bad, seen),
+        )
+    )
+
+    default = it.classes[-1]
+    bad, seen = [], []
+    for b in it.branches:
+        t = A[default]["prefer"][0]
+        node, port = T[t]["isp"]["node"], T[t]["isp"]["ports"][b]
+        ping = (lab.host_of(b), f"ping -c 5 -i 0.2 -Q 0xb8 -I {it.host(b, DATA_ZONE)} {dc}")
+        enc = encap_filter(T[t]["encap"])
+        n_cs0 = lab.capture(
+            node, port, f"{enc} and ip[1] & 0xfc == {tos(A[default]['dscp']):#04x}", 3, while_=ping
+        )
+        n_ef = lab.capture(node, port, f"{enc} and {ef}", 3, while_=ping)
+        seen.append(f"{b}: {n_cs0} re-marked on {node} {port}")
+        if n_cs0 < 3 or n_ef:
+            bad.append(f"{b}: {n_cs0} re-marked, {n_ef} still EF")
+    res.append(
+        Result(
+            "a host claiming EF on the data VLAN is re-marked and sent as default (trust boundary)",
+            not bad,
+            _summary(bad, seen),
+        )
+    )
+    return res
+
+
+def encap_filter(encap: str) -> str:
+    """tcpdump filter for a transport's ESP packets on the wire."""
+    return "udp port 4500" if encap == "udp" else "ip proto 50"
+
+
+CHECKS = {"underlay": underlay, "ike": ike, "overlay": overlay, "classes": classes}

@@ -96,3 +96,15 @@ What I saw while it was up:
 2. `ip xfrm policy` has 6 marked policies per tunnel pair on a branch (out, fwd, in for keys 11 and 12) plus 8 unmarked `socket in`/`socket out` policies. Those are charon's per-socket bypass policies for its own IKE sockets, so the "no unmarked 0.0.0.0/0 policy" check only looks at `dir` policies.
 3. `ip xfrm state` prints `replay-window 0` on every SA, which looks like W22 failed. It didn't: the inbound SAs carry an `anti-replay esn context` with `replay_window 1024`, and the outbound SAs have none, because only the receiver checks for replays.
 4. The SA byte counter lines in `swanctl --list-sas` end in `, 0s ago` only after traffic has flowed. Before that they stop at `0 packets`. The parser doesn't depend on either.
+
+## Phase 7: classification and QoS (2026-12-08)
+
+The rendered nftables and qos.sh had been loading since phase 5, and `nft -c` inside the node image passes for all three sites. `sdwan lab check classes` passed on the first run against the live lab, so nothing in the templates changed.
+
+The spec's route check was wrong, not the lab. `ip route get 10.0.10.10 mark 0x100` on br1 answers `vti-inet` for every mark, because without `iif` it asks about br1's own traffic and rule 950 (`iif lo`, W27) sends that to table 140 before the class rules. Asking as forwarded traffic (`from 10.1.10.10 iif eth1.10 mark 0x100`) gives `vti-mpls` for voice and interactive and `vti-inet` for bulk and default, which is what the intent says.
+
+Why the mask is 0xf00 (W11): VTI keys are 11 to 22 and class marks 0x100 to 0x400. Every class rule matches `fwmark X/0xf00`, so a packet carrying only a key never hits a class table, and a packet with a class mark can't be mistaken for a tunnel. `sdwan lint` rejects a key with bits in 0xf00.
+
+Why QoS matches the outer DSCP and not the mark (W34): the spec guessed the mark might not survive encryption. I checked with a throwaway nft counter table in br1's postrouting: outer ESP leaving eth2 carried mark 0x100 for a voice ping, and UDP 4500 leaving eth3 carried 0x400 for a default ping. So on kernel 6.18 the inner class mark does survive, and it's not the VTI key. I kept the DSCP match anyway. A `set_mark_out` on an SA would overwrite the mark, and the outer DSCP is what the ISP sees.
+
+What `ip route get ... mark` asks: "if a packet with this mark arrived on this interface from this source, which table and device would the policy rules pick". It's a dry run of the rule walk, not of nftables, so it shows the routing half of classification. The capture and the tc counters show the other half: the mark and DSCP the edge really set.

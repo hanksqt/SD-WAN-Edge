@@ -7,14 +7,17 @@ import pytest
 from fakelab import FakeLab
 
 from sdwan.labctl.checks import (
+    classes,
     ike,
     ike_alg_line,
+    ip_rules,
     netem,
     nft_counter_packets,
     overlay,
     ping_avg_ms,
     route_dev,
     rtt_bounds,
+    tc_classes,
     underlay,
     xfrm_policies,
 )
@@ -329,3 +332,175 @@ def test_overlay_curl_wrong_page():
 
     r = overlay(CaptureLab(respond, s04_captures()))[2]
     assert not r.ok
+
+
+# ---- Classes and QoS (phase 7) ------------------------------------------------------------
+MARKS = {
+    "0x100": ("110", "mpls"),
+    "0x200": ("120", "mpls"),
+    "0x300": ("130", "inet"),
+    "0x400": ("140", "inet"),
+}
+SUMMARY = {"hub": "10.0.0.0/16", "br1": "10.1.0.0/16", "br2": "10.2.0.0/16"}
+QUEUES = [
+    (10, 0, 30, 30),
+    (20, 1, 30, 100),
+    (30, 2, 10, 100),
+    (40, 1, 30, 100),
+]  # classid, prio, rate%, ceil%
+
+
+def rule_text(site, drop=None, add=""):
+    rules = [
+        "0:\tfrom all lookup local",
+        "220:\tfrom all lookup 220",
+        f"900:\tfrom all to {SUMMARY[site]} lookup main",
+        "950:\tfrom all to 10.0.0.0/8 iif lo lookup 140",
+        *(
+            f"{1000 + i}:\tfrom all fwmark {m}/0xf00 lookup {t}"
+            for i, (m, (t, _)) in enumerate(MARKS.items())
+        ),
+        "32766:\tfrom all lookup main",
+        "32767:\tfrom all lookup default",
+    ]
+    return "\n".join(r for r in rules if not r.startswith(f"{drop}:")) + "\n" + add
+
+
+def tc_text(mbit, voice_pkts=0):
+    def rate(x):
+        return f"{x // 1000}Mbit" if x % 1000 == 0 else f"{x}Kbit"
+
+    kbit = mbit * 1000
+    out = f"class htb 1:1 root rate {rate(kbit)} ceil {rate(kbit)} burst 1600b cburst 1600b \n Sent 0 bytes 0 pkt (dropped 0, overlimits 0 requeues 0) \n\n"
+    for cid, prio, r, c in QUEUES:
+        pkts = voice_pkts if cid == 10 else 0
+        out += (
+            f"class htb 1:{cid} parent 1:1 leaf {cid}: prio {prio} rate {rate(kbit * r // 100)} ceil {rate(kbit * c // 100)} burst 1600b cburst 1600b \n"
+            f" Sent {pkts * 98} bytes {pkts} pkt (dropped 0, overlimits 0 requeues 0) \n\n"
+        )
+    return out + "class fq_codel 40:e9 parent 40: \n Sent 0 bytes 0 pkt\n"
+
+
+def classes_responder(voice_step=5, **override):
+    """A correct phase 7 lab. Each `tc -s class show` on a branch counts `voice_step` more in 1:10."""
+    shown = {}
+
+    def respond(node, cmd):
+        if f"{node}|{cmd}" in override:
+            return override[f"{node}|{cmd}"]
+        if m := re.fullmatch(r"ip route get (\S+) from (\S+) iif (\S+) mark (0x\w+)", cmd):
+            _, t = MARKS[m[4]]
+            dev = f"vti-br{m[1][3]}-{t}" if node == "hub" else f"vti-{t}"
+            return (
+                0,
+                f"{m[1]} from {m[2]} dev {dev} table {MARKS[m[4]][0]} mark {m[4]} \n    cache iif {m[3]} \n",
+                "",
+            )
+        if cmd == "ip rule":
+            return 0, rule_text(node), ""
+        if m := re.fullmatch(r"tc -s class show dev (eth[23])", cmd):
+            mbit = {"hub": (100, 200)}.get(node, (20, 50))[m[1] == "eth3"]
+            shown[node, m[1]] = shown.get((node, m[1]), -1) + 1
+            return 0, tc_text(mbit, voice_step * shown[node, m[1]] if node != "hub" else 0), ""
+        raise AssertionError(cmd)
+
+    return respond
+
+
+def wire(voice_ef=5, remarked=10, still_ef=0):
+    """isp-a (mpls) sees the voice ping as EF; isp-b (inet) sees the fake-EF ping re-marked CS0."""
+
+    def count(node, iface, filt):
+        if node == "isp-a":
+            return voice_ef if filt == "ip proto 50 and ip[1] & 0xfc == 0xb8" else 0
+        if filt == "udp port 4500 and ip[1] & 0xfc == 0x00":
+            return remarked
+        return still_ef if filt == "udp port 4500 and ip[1] & 0xfc == 0xb8" else 0
+
+    return count
+
+
+def test_ip_rules():
+    rules = ip_rules(rule_text("br1"))
+    assert rules[950] == {("to", "10.0.0.0/8"), ("iif", "lo"), ("lookup", "140")}
+    assert rules[1000] == {("fwmark", "0x100/0xf00"), ("lookup", "110")}
+    assert rules[0] == {("lookup", "local")}
+
+
+def test_tc_classes():
+    got = tc_classes(tc_text(20, voice_pkts=7))
+    assert got["1:1"] == {"rate": 20000, "ceil": 20000, "pkts": 0}
+    assert got["1:10"] == {"rate": 6000, "ceil": 6000, "pkts": 7}
+    assert got["1:30"]["rate"] == 2000
+    assert "40:e9" not in got
+    assert tc_classes("class htb 1:20 parent 1:1 prio 1 rate 1500Kbit ceil 7500Kbit")["1:20"]["ceil"] == 7500
+    with pytest.raises(ValueError, match="not a tc rate"):
+        tc_classes("class htb 1:20 parent 1:1 rate 6Mbps ceil 6Mbit")
+
+
+def test_classes_healthy():
+    lab = CaptureLab(classes_responder(), wire())
+    results = classes(lab)
+    assert [r.ok for r in results] == [True] * 5, results
+    gets = [c for c in lab.calls if c[1].startswith("ip route get")]
+    assert len(gets) == 16
+    assert ("br1", "ip route get 10.0.10.10 from 10.1.10.10 iif eth1.10 mark 0x100") in gets
+    assert ("hub", "ip route get 10.2.10.10 from 10.0.10.10 iif eth1 mark 0x400") in gets
+    pings = [c[4] for c in lab.calls if c[0] == "capture"]
+    assert ("br1-host", "ping -c 5 -i 0.2 -Q 0 -I 10.1.20.10 10.0.10.10") in pings
+    assert ("br2-host", "ping -c 5 -i 0.2 -Q 0xb8 -I 10.2.10.10 10.0.10.10") in pings
+
+
+def test_classes_wrong_transport():
+    bad = "10.2.10.10 from 10.0.10.10 dev vti-br2-inet table 110 mark 0x100 \n"
+    r = classes(
+        CaptureLab(
+            classes_responder(
+                **{"hub|ip route get 10.2.10.10 from 10.0.10.10 iif eth1 mark 0x100": (0, bad, "")}
+            ),
+            wire(),
+        )
+    )[0]
+    assert not r.ok and r.detail == "hub voice to 10.2.10.10: dev vti-br2-inet, want vti-br2-mpls"
+
+
+@pytest.mark.parametrize(
+    ("text", "detail"),
+    [
+        (rule_text("br2", drop=950), "br2 pref 950: []"),
+        (
+            rule_text("br2", add="1004:\tfrom all fwmark 0x500/0xf00 lookup 150\n"),
+            "br2 unexpected prefs [1004]",
+        ),
+        (rule_text("br1"), "br2 pref 900: [('lookup', 'main'), ('to', '10.1.0.0/16')]"),
+    ],
+)
+def test_classes_rules(text, detail):
+    r = classes(CaptureLab(classes_responder(**{"br2|ip rule": (0, text, "")}), wire()))[1]
+    assert not r.ok and r.detail == detail
+
+
+def test_classes_htb_ceiling():
+    text = tc_text(50).replace(
+        "rate 15Mbit ceil 50Mbit burst 1600b cburst 1600b \n Sent 0 bytes 0 pkt (dropped 0, overlimits 0 requeues 0) \n\nclass htb 1:30",
+        "rate 15Mbit ceil 15Mbit burst 1600b cburst 1600b \n Sent 0 bytes 0 pkt (dropped 0, overlimits 0 requeues 0) \n\nclass htb 1:30",
+        1,
+    )
+    assert text != tc_text(50)
+    r = classes(CaptureLab(classes_responder(**{"br1|tc -s class show dev eth3": (0, text, "")}), wire()))[2]
+    assert not r.ok and r.detail.startswith("br1 eth3: ")
+
+
+def test_classes_voice_not_ef_on_the_wire():
+    r = classes(CaptureLab(classes_responder(), wire(voice_ef=0)))[3]
+    assert not r.ok and "br1: 0 on isp-a eth2" in r.detail
+
+
+def test_classes_voice_in_the_wrong_queue():
+    r = classes(CaptureLab(classes_responder(voice_step=0), wire()))[3]
+    assert not r.ok and "1:10 +0" in r.detail
+
+
+def test_classes_trust_boundary():
+    r = classes(CaptureLab(classes_responder(), wire(still_ef=5)))[4]
+    assert not r.ok and r.detail == "br1: 10 re-marked, 5 still EF; br2: 10 re-marked, 5 still EF"

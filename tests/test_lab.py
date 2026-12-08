@@ -1,10 +1,12 @@
 """The lab driver, the Docker wrapper and the lab CLI, all without Docker (phase 5)."""
 
+import argparse
 import subprocess
 
 import pytest
 from fakelab import INTENT, REPO, TOPOLOGY, FakeLab
 
+from sdwan.cli import CHECKS as CLI_CHECKS
 from sdwan.cli import main
 from sdwan.labctl import cli as labcli
 from sdwan.labctl import docker
@@ -169,8 +171,12 @@ def test_lab_check_underlay_passes(use_lab, capsys):
     assert capsys.readouterr().out.count("PASS  ") == 9
 
 
-def test_lab_check_not_built_yet(capsys):
-    assert main(["lab", "check", "classes"]) == 2
+def test_every_cli_check_is_built():
+    assert list(labcli.CHECKS) == CLI_CHECKS
+
+
+def test_lab_check_unknown_is_not_implemented(capsys):
+    assert labcli.cmd_check(argparse.Namespace(check="routing")) == 2
     assert "not implemented" in capsys.readouterr().err
 
 
