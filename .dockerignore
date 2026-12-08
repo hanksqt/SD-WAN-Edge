@@ -1,0 +1,6 @@
+.git
+.venv
+pki/out
+build
+reports
+**/__pycache__

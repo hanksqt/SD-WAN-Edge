@@ -1,0 +1,116 @@
+"""The `sdwan` command line (PROJECT_SPEC.md section 3.3).
+
+Exit codes everywhere: 0 success, 1 checks failed, 2 runtime error, 3 bad input file.
+Commands that aren't built yet print "not implemented" and exit 2.
+"""
+
+from __future__ import annotations
+
+import argparse
+import sys
+
+DEFAULT_INTENT = "intents/intent.yaml"
+CHECKS = ["underlay", "ike", "overlay", "classes"]
+PROFILES = ["baseline", "blackout", "brownout", "lossy", "slow"]
+QOS_MODES = ["on", "fifo", "off"]
+GROUPS = ["core", "break", "slow", "all"]
+
+
+def _not_implemented(args: argparse.Namespace) -> int:
+    print(f"sdwan {args.cmd_path}: not implemented", file=sys.stderr)
+    return 2
+
+
+def _leaf(sub, name: str, help_: str, path: str, parents=()) -> argparse.ArgumentParser:
+    p = sub.add_parser(name, help=help_, description=help_, parents=list(parents))
+    p.set_defaults(func=_not_implemented, cmd_path=path)
+    return p
+
+
+def _intent_arg(p: argparse.ArgumentParser, required: bool = False) -> None:
+    if required:
+        p.add_argument("--intent", required=True, metavar="F", help="intent file")
+    else:
+        p.add_argument("--intent", default=DEFAULT_INTENT, metavar="F", help="intent file")
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="sdwan", description="SD-WAN edge lab tooling.")
+    sub = parser.add_subparsers(dest="cmd", metavar="COMMAND", required=True)
+
+    p = _leaf(sub, "lint", "lint an intent file", "lint")
+    _intent_arg(p)
+
+    p = _leaf(sub, "render", "render every edge's bootstrap files", "render")
+    _intent_arg(p)
+    p.add_argument("-o", "--output", default="build", metavar="DIR", help="output directory")
+
+    p = _leaf(sub, "policy", "print the policy the controller serves", "policy")
+    _intent_arg(p)
+    p.add_argument("--site", help="one site (default: every site)")
+
+    p = _leaf(sub, "agent", "run the edge agent", "agent")
+    p.add_argument("--config", required=True, metavar="F", help="agent.json")
+
+    p = _leaf(sub, "controller", "serve per-site policy over mutual TLS", "controller")
+    _intent_arg(p, required=True)
+    p.add_argument("--ca", required=True, metavar="F", help="CA certificate")
+    p.add_argument("--cert", required=True, metavar="F", help="server certificate")
+    p.add_argument("--key", required=True, metavar="F", help="server private key")
+    p.add_argument("--crl", metavar="F", help="CRL (PEM), re-read when it changes")
+    p.add_argument("--listen", default="0.0.0.0:8443", metavar="HOST:PORT")
+
+    voip = sub.add_parser("voip", help="VoIP-like stream sender and receiver")
+    vsub = voip.add_subparsers(dest="voip_cmd", metavar="COMMAND", required=True)
+    p = _leaf(vsub, "send", "send a VoIP-like stream", "voip send")
+    p.add_argument("--dst", required=True, metavar="IP")
+    p.add_argument("--stream", required=True, type=int, metavar="N")
+    p.add_argument("--port", type=int, default=5004)
+    p.add_argument("--src", metavar="IP")
+    p.add_argument("--pps", type=int, default=50)
+    p.add_argument("--size", type=int, default=172)
+    p.add_argument("--duration", type=int, default=30, metavar="SECONDS")
+    p = _leaf(vsub, "recv", "receive streams, serve results over HTTP", "voip recv")
+    p.add_argument("--port", type=int, default=5004)
+    p.add_argument("--metrics-port", type=int, default=9102)
+
+    probe = sub.add_parser("probe", help="SLA probes")
+    psub = probe.add_subparsers(dest="probe_cmd", metavar="COMMAND", required=True)
+    p = _leaf(psub, "once", "send a few probes and print the RTTs", "probe once")
+    p.add_argument("--src", required=True, metavar="IP")
+    p.add_argument("--dst", required=True, metavar="IP")
+    p.add_argument("--port", type=int, default=4790)
+    p.add_argument("--tunnel", type=int, default=0)
+    p.add_argument("--count", type=int, default=5)
+
+    # Every lab subcommand takes --intent: labctl reads it for ports and baselines.
+    common = argparse.ArgumentParser(add_help=False)
+    _intent_arg(common)
+    lab = sub.add_parser("lab", help="drive the running lab")
+    lsub = lab.add_subparsers(dest="lab_cmd", metavar="COMMAND", required=True)
+    p = _leaf(lsub, "wait", "wait until every node is ready", "lab wait", [common])
+    p.add_argument("--timeout", type=int, default=300, metavar="SECONDS")
+    p = _leaf(lsub, "check", "run one group of base checks", "lab check", [common])
+    p.add_argument("check", choices=CHECKS)
+    p = _leaf(lsub, "state", "print an edge agent's /state", "lab state", [common])
+    p.add_argument("site")
+    p = _leaf(lsub, "impair", "apply an impairment profile", "lab impair", [common])
+    p.add_argument("site")
+    p.add_argument("transport")
+    p.add_argument("profile", choices=PROFILES)
+    p = _leaf(lsub, "qos", "switch WAN QoS on the edges", "lab qos", [common])
+    p.add_argument("mode", choices=QOS_MODES)
+    p.add_argument("--sites", default="hub,br1,br2", help="comma separated")
+    p = _leaf(lsub, "push-intent", "publish an intent to the controller", "lab push-intent", [common])
+    p.add_argument("file", metavar="FILE")
+    p = _leaf(lsub, "scenarios", "run scenarios and write a report", "lab scenarios", [common])
+    p.add_argument("--group", choices=GROUPS, default="core")
+    p.add_argument("--only", metavar="IDS", help="comma separated, e.g. S01,S07")
+    p.add_argument("--report", default="reports/scenarios.md", metavar="F")
+
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    return args.func(args)
