@@ -19,6 +19,7 @@ if [ "${LAB_IPSEC:-1}" = 1 ]; then
   until swanctl --stats >/dev/null 2>&1; do sleep 0.2; done
   swanctl --load-all --noprompt
 fi
+nft delete table inet sdwan_boot                # IKE may reach charon now (nftables.nft)
 
 if [ "${LAB_AGENT:-1}" = 1 ]; then
   mkdir -p /var/lib/sdwan /var/log/sdwan

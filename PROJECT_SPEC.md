@@ -33,6 +33,7 @@ My workspace can't create network namespaces or load IPsec state, so nothing tha
 | VoIP stream statistics and MOS | Tested | Loss, longest gap, duplicates, latency, jitter; MOS values checked |
 | strongSwan option names and defaults | Checked against the docs | The `swanctl.conf(5)`, `strongswan.conf(5)` and `swanctl(8)` man pages from Ubuntu 24.04's strongSwan 5.9.13 packages, and strongSwan's route-based VPN page. Which plugin ships in which package was read from the `.deb` files |
 | WSL kernel features (VTI, ESP, AES-GCM, IFB, netem, HTB, u32, VLAN, nftables) | Checked | Microsoft's WSL 6.6.107.1 kernel config, then the build workstation's running 6.18.58.1 kernel (`/proc/config.gz` and `modules.dep`): every module in W1 is there as a loadable module, nft `exthdr`, `rt` and `objref` are built in, still no XFRM interfaces and no ChaCha20-Poly1305 |
+| Phase 12 scenarios: S13, S14, the whole break group (B01 to B05, B07) and the slow group (B06, L01) pass; B06 probe_s 2.13, dpd_s 170.72; L01 0.63% loss, longest gap 2.08 s, MOS 4.36 | Tested | `make scenarios ONLY=S13,S14`, `make break`, `make slow` |
 | Phase 11 Prometheus and Grafana: 3 targets up, every panel answers, the voice path panel shows S07's switch and the return | Tested | `make obs`, `make scenarios ONLY=S07`, the dashboard at localhost:3000 |
 | Phase 10 controller: B03 and B04 pass; the controller tests run over real mutual TLS with the phase 2 PKI, revocation included | Tested | `make scenarios GROUP=break ONLY=B03,B04`, `pytest -m openssl` |
 | Phase 9 agent: S04 and S06 to S12 pass; failover 1.83 to 2.24 s, brownout 4.88 and 4.98 s, preempt 35.96 and 36.97 s | Tested | `make scenarios ONLY=S04,S06,S07,S08,S09,S10,S11,S12` on the build workstation |
@@ -434,7 +435,7 @@ These are the details that decide whether this lab takes 100 hours or 200. Each 
 16. **W16. Only branches initiate.** Branches use `start_action = trap|start`, `keyingtries = 0` (retry forever) and `dpd_action = restart`. The hub uses `start_action = none` and `dpd_action = clear`: it only responds. If both sides initiate you get duplicate SAs and rekey collisions.
 17. **W17. `close_action` is not a keepalive.** strongSwan's docs say it gives no guarantee and only acts on explicit close messages. Trap policies (`trap|start`) are what reliably re-create a failed CHILD_SA.
 18. **W18. DPD is slow on purpose, probes are fast.** With `dpd_delay = 5s` and charon's default retransmission settings (`retransmit_timeout 4.0`, `retransmit_base 1.8`, `retransmit_tries 5`), a dead peer is declared after about 4 x (1 + 1.8 + 1.8² + 1.8³ + 1.8⁴ + 1.8⁵) ≈ 165 s. The agent's probes declare the path down after 1 s. That gap is the whole argument for SD-WAN probes over IKE liveness, and B06 measures it.
-19. **W19. Revoking a certificate doesn't kill its tunnels.** strongSwan checks revocation when it authenticates a peer. IKEv2 rekeys don't re-authenticate (`reauth_time` defaults to 0), so a revoked branch keeps its SAs until they're torn down. B01 runs `swanctl --terminate --ike br2-mpls` and `br2-inet` on the hub after loading the new CRL, then checks that br2 can't come back.
+19. **W19. Revoking a certificate doesn't kill its tunnels.** strongSwan checks revocation when it authenticates a peer. IKEv2 rekeys don't re-authenticate (`reauth_time` defaults to 0), so a revoked branch keeps its SAs until they're torn down. B01 runs `swanctl --terminate --ike br2-mpls` and `br2-inet` on the hub after loading the new CRL, then checks that br2 can't come back. Two more traps, both found in phase 12: charon looks a local CRL up by the CA's key ID, so the CRL must carry an authorityKeyIdentifier (`crl_ext` in `ca.cnf`) or it's never used and every status is "not available"; and charon caches the last CRL it checked against and uses it first while it's still valid, so `revoke.sh` runs `swanctl --flush-certs --type x509_crl` after `--load-creds`.
 20. **W20. `revocation = relaxed` is soft-fail.** It only fails if a cert is known to be revoked. No CRL loaded means accepted. There's no CRL fetching here (no curl plugin, no CRL distribution point), so the CRL must be in `/etc/swanctl/x509crl/` and loaded with `swanctl --load-creds --noprompt`. `revoke.sh` does both.
 21. **W21. The IKE identity must match a SAN in the certificate.** `id = br1.sdwan.test` works because the cert has `DNS:br1.sdwan.test`. If they differ, the peer gets AUTHENTICATION_FAILED and charon logs that the identity isn't confirmed by the certificate. The certificate must also chain to a CA in `x509ca/`.
 22. **W22. netem jitter reorders packets, and reordering trips IPsec anti-replay.** netem delays each packet independently, so jitter larger than the gap between packets reorders them. ESP drops packets that fall behind its replay window (default 32 packets). At 50 Mbit/s with 10 ms of jitter, about 40 full-size packets are in flight per 10 ms, so the default window drops real traffic and it looks like loss you didn't configure. `replay_window = 1024` (the man page says values above 32 need the netlink backend, which is what charon uses on Linux).
@@ -473,6 +474,7 @@ These are the details that decide whether this lab takes 100 hours or 200. Each 
 43. **W43. A policy change follows the same preempt rule (seen in a simulation of the agent).** If the controller changes voice to prefer inet, voice moves on the next decision round only if inet has already been compliant for 30 s. If inet just recovered, it waits for the hold-down. B04 expects 0 to 11 s (wherever the 10 s poll cycle happens to be, plus the 1 s round) because inet has been healthy the whole time. Measured: 2.6 and 8.1 s for the policy, 3.1 and 8.1 s for the steer.
 44. **W44. The controller is not in the forwarding path.** Edges cache the last good policy on disk and keep steering if the controller is down (B03). The controller lints every intent file before serving it and keeps the last good policy if the new file is broken (checked with broken YAML and with a duplicate mark).
 45. **W45. One-way latency is only real because every container shares one kernel clock.** The VoIP receiver subtracts the sender's timestamp from its own. On two real machines you'd need PTP or tight NTP. WSL's clock drifting after sleep doesn't matter for latency here (same clock on both sides), but it does matter for certificate validity, so preflight checks it.
+46. **W46. At boot, charon answers before it has any connections (found in phase 12).** Between charon starting and `swanctl --load-all`, every IKE_SA_INIT gets NO_PROPOSAL_CHOSEN. That's a hard failure, and a branch whose trap policy got it can't try again until the kernel's acquire state expires (`xfrm_acq_expires`, 165 s). One deploy left br1's inet tunnel down for 165 s and the next four scenario resets timed out. Lowering `xfrm_acq_expires` doesn't stick (charon's kernel-netlink plugin writes its own value) and would also shorten the life of allocated SPIs. So `nftables.nft` has a small `sdwan_boot` table that drops IKE, and `start.sh` deletes it right after loading the connections. A dropped packet only costs a 4 s retransmit. Three redeploys after the change: no NO_PROPOSAL_CHOSEN, up to two retransmits.
 
 ### 2.13 Scenario matrix
 
@@ -1078,9 +1080,15 @@ private_key       = $out/private/sdwan-ca.key
 default_md        = sha256
 default_days      = 365
 default_crl_days  = 7
+crl_extensions    = crl_ext
 policy            = policy_any
 unique_subject    = no
 copy_extensions   = none
+
+# strongSwan finds a local CRL by the CA's subject key ID, so a CRL without this
+# extension is never matched and every peer's status is "not available" (phase 12).
+[ crl_ext ]
+authorityKeyIdentifier = keyid:always
 
 [ policy_any ]
 commonName        = supplied
@@ -1213,7 +1221,9 @@ for n in hub br1 br2; do
     cp "$PKI_OUT/sdwan-ca.crl.pem" "$HERE/build/pki/$n/x509crl/sdwan-ca.crl"
   fi
   if docker ps --format '{{.Names}}' 2>/dev/null | grep -qx "clab-sdwan-$n"; then
-    docker exec "clab-sdwan-$n" sh -c 'cp /lab/pki/x509crl/sdwan-ca.crl /etc/swanctl/x509crl/ && swanctl --load-creds --noprompt'
+    # Flush charon's cache too: it holds the last CRL it checked against and uses that
+    # one first while it's still valid, so a freshly loaded CRL would be ignored.
+    docker exec "clab-sdwan-$n" sh -c 'cp /lab/pki/x509crl/sdwan-ca.crl /etc/swanctl/x509crl/ && swanctl --load-creds --noprompt && swanctl --flush-certs --type x509_crl'
   fi
 done
 # The controller re-reads its CRL when the file changes; no restart needed.
@@ -1931,6 +1941,18 @@ ip route replace 10.2.0.0/16 dev vti-inet table 140
 # GENERATED by `sdwan render` from intent.yaml for br1. Do not edit by hand.
 flush ruleset
 
+# Between charon starting and `swanctl --load-all`, charon answers every peer with
+# NO_PROPOSAL_CHOSEN. A branch whose trap policy gets that answer can't try again
+# until the kernel's acquire state expires (xfrm_acq_expires, 165 s). A dropped
+# packet only costs a retransmit (4 s), so IKE is dropped until start.sh deletes
+# this table, right after the connections are loaded.
+table inet sdwan_boot {
+  chain input {
+    type filter hook input priority filter - 10; policy accept;
+    udp dport {{ ike_ports }} drop
+  }
+}
+
 table inet sdwan {
   # Packets that tried to leave a LAN straight onto a WAN in clear text.
   counter leak {}
@@ -2552,6 +2574,7 @@ if [ "${LAB_IPSEC:-1}" = 1 ]; then
   until swanctl --stats >/dev/null 2>&1; do sleep 0.2; done
   swanctl --load-all --noprompt
 fi
+nft delete table inet sdwan_boot                # IKE may reach charon now (nftables.nft)
 
 if [ "${LAB_AGENT:-1}" = 1 ]; then
   mkdir -p /var/lib/sdwan /var/log/sdwan
@@ -2730,7 +2753,7 @@ A `Lab` class that every step goes through, so tests can swap in a `FakeLab`:
 | `chaos` | `site, profiles, every, hold, seconds, seed` | always; every `every` s applies a random profile to one random transport for `hold` s (seeded, so runs repeat) |
 | `switches_mark` / `switches_check` | `site, peer, class`, `max` | the class's `switches` counter grew by at most `max` |
 | `qos` | `mode, sites` | always |
-| `iperf` | `from, seconds` | always; `iperf3 -c 10.0.10.10 -p 5201 -t <seconds>` in the background from the data address |
+| `iperf` | `from, seconds` | always; `iperf3 -c 10.0.10.10 -p 5201 -t <seconds>` in the background from the data address, then waits up to 3 s for its control and data connections. The server runs one test at a time and turns a second client away, so without the check a load that never started goes unnoticed (it did in S13's FIFO half) |
 | `counter` | `node, name, max` | the nftables named counter's packets are at most `max` |
 | `wait_log` | `node, file, regex, timeout` | a line written after the scenario started matches |
 | `wait_policy` | `site`, `version` and/or `controller_ok`, `timeout`, optional `record` | `/state` policy matches |
@@ -2883,12 +2906,13 @@ scenarios:
       - impair: {site: br1, transport: inet, profile: blackout}     # everything lands on mpls (20 Mbit/s)
       - wait_class: {site: br1, peer: hub, class: bulk, path: mpls, timeout: 3}
       - qos: {mode: "on", sites: [br1]}
-      - iperf: {from: br1, seconds: 20}
+      - iperf: {from: br1, seconds: 16}                              # covers the 15 s stream
       - voip_start: {from: br1, stream: 131, seconds: 15}
       - sleep: 3
       - voip_check: {stream: 131, max_loss_pct: 1.0, max_jitter_ms: 10, record: qos_on}
+      - exec: {node: br1-host, cmd: "while pgrep -x iperf3 >/dev/null; do sleep 0.2; done"}  # the server takes one test at a time
       - qos: {mode: fifo, sites: [br1]}
-      - iperf: {from: br1, seconds: 20}
+      - iperf: {from: br1, seconds: 16}
       - voip_start: {from: br1, stream: 132, seconds: 15}
       - sleep: 3
       - voip_check: {stream: 132, record: qos_fifo}          # recorded for the report, no bound
@@ -2987,7 +3011,7 @@ scenarios:
 
   # ---------------------------------------------------------------- slow ----
   - id: B06
-    title: Probes see a dead path in about 1 s, IKE DPD takes minutes
+    title: Probes see a dead path in about 2 s, IKE DPD takes minutes
     group: slow
     steps:
       - impair: {site: br1, transport: mpls, profile: blackout}
@@ -3001,7 +3025,7 @@ scenarios:
     steps:
       - voip_start: {from: br1, stream: 1001, seconds: 600}
       - chaos: {site: br1, profiles: [brownout, lossy, blackout], every: 60, hold: 20, seconds: 600, seed: 7}
-      - voip_check: {stream: 1001, min_mos: 4.0, max_gap_ms: 3000}
+      - voip_check: {stream: 1001, min_mos: 4.0, max_gap_ms: 3000, record: voice}
 ```
 
 Tasks:
@@ -3767,12 +3791,12 @@ Goal: the scenarios that show why each design choice exists. Most of the work is
 
 | Scenario | What it proves | What to look at when it fails |
 |---|---|---|
-| S13 QoS under congestion | With inet down, everything shares br1's 20 Mbit/s mpls link. With the HTB tree, voice stays under 1% loss and 10 ms jitter while iperf3 fills the link. With one FIFO at the same rate, it doesn't (recorded, no bound, so you see the difference in the report) | `tc -s class show dev eth2` on br1: is voice counted in 1:10? Did iperf3 land in 1:30? |
+| S13 QoS under congestion | With inet down, everything shares br1's 20 Mbit/s mpls link. With the HTB tree, voice stays under 1% loss and 10 ms jitter while iperf3 fills the link. With one FIFO at the same rate, it doesn't (recorded, no bound, so you see the difference in the report). Measured: latency 8.1 ms with HTB, 56.2 ms with the FIFO (its 100 packet queue sits nearly full behind one TCP flow); loss stayed 0% and jitter under 2 ms in both, so the queueing delay is the difference | `tc -s class show dev eth2` on br1: is voice counted in 1:10? Did iperf3 land in 1:30? |
 | S14 Fail closed | Both transports down: overlay traffic is dropped at br1, nothing but ESP and IKE leaves on the WAN, the leak counter stays 0 | `ip route get 10.0.10.10 mark 0x400` on br1 should say `blackhole` |
 | B01 Revocation | `revoke.sh br2` loads the new CRL everywhere. Existing SAs survive revocation (W19), so the hub terminates br2's IKE_SAs. br2 retries and gets AUTHENTICATION_FAILED. The controller rejects br2 at the TLS handshake. br1 never notices | hub's `/var/log/charon.log` around br2's attempt: the certificate status and the reason |
 | B02 IKE proposal mismatch | br2's mpls IKE proposal changed to AES-128/SHA-256/ECP-256: NO_PROPOSAL_CHOSEN, and the agent moves br2's voice to inet | both charon logs show the offered and configured proposals |
 | B05 Rekey with PFS | A forced CHILD_SA rekey creates the new SA before deleting the old one (make before break), so voice loses nothing. After the rekey the child shows `ECP_384` (W15) | the voice stream's `lost` and `longest_gap_ms`, and `swanctl --list-sas` before and after |
-| B06 DPD vs probes | Probes move voice in about 1 s, IKE notices the dead peer after about 165 s (W18). Slow group | `record: probe_s` and `dpd_s` in the report |
+| B06 DPD vs probes | Probes move voice in about 2 s, IKE notices the dead peer after about 165 s (W18). Slow group. Measured: `probe_s` 2.13, `dpd_s` 170.72 | `record: probe_s` and `dpd_s` in the report |
 | B07 PFS-only mismatch | br2 drops the PFS group from its ESP proposal. The first CHILD_SA still comes up (no DH in IKE_AUTH), and the failure only appears at rekey as NO_PROPOSAL_CHOSEN. That's the bug that pages someone an hour after a "successful" change | br2's charon log at the rekey |
 
 Notes:

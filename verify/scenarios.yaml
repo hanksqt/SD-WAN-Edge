@@ -128,12 +128,13 @@ scenarios:
       - impair: {site: br1, transport: inet, profile: blackout}     # everything lands on mpls (20 Mbit/s)
       - wait_class: {site: br1, peer: hub, class: bulk, path: mpls, timeout: 3}
       - qos: {mode: "on", sites: [br1]}
-      - iperf: {from: br1, seconds: 20}
+      - iperf: {from: br1, seconds: 16}                              # covers the 15 s stream
       - voip_start: {from: br1, stream: 131, seconds: 15}
       - sleep: 3
       - voip_check: {stream: 131, max_loss_pct: 1.0, max_jitter_ms: 10, record: qos_on}
+      - exec: {node: br1-host, cmd: "while pgrep -x iperf3 >/dev/null; do sleep 0.2; done"}  # the server takes one test at a time
       - qos: {mode: fifo, sites: [br1]}
-      - iperf: {from: br1, seconds: 20}
+      - iperf: {from: br1, seconds: 16}
       - voip_start: {from: br1, stream: 132, seconds: 15}
       - sleep: 3
       - voip_check: {stream: 132, record: qos_fifo}          # recorded for the report, no bound
@@ -232,7 +233,7 @@ scenarios:
 
   # ---------------------------------------------------------------- slow ----
   - id: B06
-    title: Probes see a dead path in about 1 s, IKE DPD takes minutes
+    title: Probes see a dead path in about 2 s, IKE DPD takes minutes
     group: slow
     steps:
       - impair: {site: br1, transport: mpls, profile: blackout}
@@ -246,4 +247,4 @@ scenarios:
     steps:
       - voip_start: {from: br1, stream: 1001, seconds: 600}
       - chaos: {site: br1, profiles: [brownout, lossy, blackout], every: 60, hold: 20, seconds: 600, seed: 7}
-      - voip_check: {stream: 1001, min_mos: 4.0, max_gap_ms: 3000}
+      - voip_check: {stream: 1001, min_mos: 4.0, max_gap_ms: 3000, record: voice}

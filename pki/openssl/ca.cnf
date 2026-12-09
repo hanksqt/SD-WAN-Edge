@@ -16,9 +16,15 @@ private_key       = $out/private/sdwan-ca.key
 default_md        = sha256
 default_days      = 365
 default_crl_days  = 7
+crl_extensions    = crl_ext
 policy            = policy_any
 unique_subject    = no
 copy_extensions   = none
+
+# strongSwan finds a local CRL by the CA's subject key ID, so a CRL without this
+# extension is never matched and every peer's status is "not available" (phase 12).
+[ crl_ext ]
+authorityKeyIdentifier = keyid:always
 
 [ policy_any ]
 commonName        = supplied

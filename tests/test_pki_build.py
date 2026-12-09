@@ -41,6 +41,20 @@ def test_every_device_passes_the_empty_crl(pki, name):
     assert r.returncode == 0, r.stdout + r.stderr
 
 
+def _ext(args: list[str], name: str) -> str:
+    out = subprocess.run(
+        ["openssl", *args, "-noout", "-text"], capture_output=True, text=True, check=True
+    ).stdout
+    lines = out.splitlines()
+    return next(lines[i + 1].strip() for i, line in enumerate(lines) if name in line)
+
+
+def test_crl_names_the_ca_key(pki):
+    # strongSwan looks a CRL up by the CA's key ID; without this the CRL is ignored.
+    ski = _ext(["x509", "-in", str(pki.ca)], "Subject Key Identifier")
+    assert _ext(["crl", "-in", str(pki.crl)], "Authority Key Identifier").removeprefix("keyid:") == ski
+
+
 def test_revoke_br2(pki, tmp_path):
     lab = pki.clone(tmp_path / "lab")
     r = lab.run("revoke.sh", "br2")
@@ -52,6 +66,15 @@ def test_revoke_br2(pki, tmp_path):
     good = _verify_with_crl(lab, "br1")
     assert good.returncode == 0, good.stdout + good.stderr
 
+    assert (
+        "Authority Key Identifier"
+        in subprocess.run(
+            ["openssl", "crl", "-in", str(lab.crl), "-noout", "-text"],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout
+    )
     crl = lab.crl.read_bytes()
     for n in ("hub", "br1", "br2"):
         assert (lab.staged / n / "x509crl" / "sdwan-ca.crl").read_bytes() == crl

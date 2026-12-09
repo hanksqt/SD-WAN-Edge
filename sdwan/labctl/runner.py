@@ -24,6 +24,7 @@ from .scenarios import MARKS, Scenario, Step
 POLL = 0.1  # wait_* steps poll every 100 ms
 RESET_TIMEOUT = 45  # every class back on its preferred path before a scenario
 VOIP_SETTLE = 1.5  # after the sender's last packet, before reading the receiver
+IPERF_START_S = 3.0  # an iperf3 client has its data connection well within this
 HOST_TIMEOUT = 300
 CTL = "ctl"  # unpaused before every scenario
 
@@ -370,11 +371,18 @@ class Runner:
 
     def _iperf(self, a, ctx):
         it = self.lab.intent
-        cmd = (
-            f"iperf3 -c {it.host(it.hub, SERVER_ZONE)} -p {IPERF_PORT} -t {a['seconds']}"
-            f" -B {it.host(a['from'], DATA_ZONE)}"
-        )
-        self.lab.exec_bg(self.lab.host_of(a["from"]), cmd)
+        node, server = self.lab.host_of(a["from"]), it.host(it.hub, SERVER_ZONE)
+        cmd = f"iperf3 -c {server} -p {IPERF_PORT} -t {a['seconds']} -B {it.host(a['from'], DATA_ZONE)}"
+        self.lab.exec_bg(node, cmd)
+
+        # The server runs one test at a time and sends a second client away, so a load that
+        # never started would go unnoticed. Wait for the control and the data connection.
+        def probe():
+            out = self.lab.exec(node, f"ss -Htn state established '( dport = :{IPERF_PORT} )'")[1]
+            n = len(out.splitlines())
+            return n >= 2, f"iperf3 to {server} isn't running ({n} connections); is the server busy?"
+
+        self._wait({"timeout": IPERF_START_S}, ctx, probe)
 
     def _counter(self, a, ctx):
         rc, out, err = self.lab.exec(a["node"], counter_cmd(a["name"]))

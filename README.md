@@ -18,6 +18,9 @@ Measured on my workstation (WSL2, kernel 6.18) with the scenario runner. The ful
 | 10% loss on mpls, voice moves to inet (S08) | 4.9 to 5.0 s | 15 s |
 | Fault clears, voice back on mpls (S09) | 36 to 37 s | 28 to 45 s |
 | 30 s voice stream over mpls | 0% loss, 8.2 ms one way, MOS 4.4 | MOS 4.3 |
+| Voice on a full 20 Mbit/s link, HTB vs one FIFO (S13) | 8.1 ms vs 56.2 ms one way, 0% loss in both | under 1% loss with HTB |
+| Dead path: agent probes vs IKE DPD (B06) | 2.1 s vs 171 s | |
+| 10 minutes of voice through random faults (L01) | 0.63% loss, longest gap 2.1 s, MOS 4.36 | MOS 4.0, gap 3 s |
 
 ## Run it
 

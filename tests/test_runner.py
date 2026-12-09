@@ -656,7 +656,8 @@ def test_wait_policy(lab, clock):
 
 def test_capture_counter_host_and_iperf(lab, clock):
     lab.captures = {("isp-a", "eth2"): 7}
-    lab.responder = lambda n, c: (0, "table inet sdwan {\n counter leak {\n packets 3 bytes 252\n }\n}\n", "")
+    counter = "table inet sdwan {\n counter leak {\n packets 3 bytes 252\n }\n}\n"
+    lab.responder = lambda n, c: (0, IPERF_CONNS if c.startswith("ss ") else counter, "")
     sc = one(
         {"capture": {"node": "isp-a", "iface": "eth2", "filter": "ip proto 50", "seconds": 3, "min": 5}},
         {"iperf": {"from": "br1", "seconds": 20}},
@@ -668,6 +669,21 @@ def test_capture_counter_host_and_iperf(lab, clock):
     assert o.failure == "step 4 counter: 3 packets, at most 0"
     assert hosts == ["bash scripts/revoke.sh br2"]
     assert ("bg", "br1-host", "iperf3 -c 10.0.10.10 -p 5201 -t 20 -B 10.1.10.10") in lab.calls
+
+
+IPERF_CONNS = "0 0 10.1.10.10:40100 10.0.10.10:5201\n0 0 10.1.10.10:40102 10.0.10.10:5201\n"
+
+
+def test_iperf_that_never_starts_fails_the_step(lab, clock):
+    calls = []
+    lab.responder = lambda n, c: (
+        calls.append(c) or (0, IPERF_CONNS.splitlines()[0] + "\n", "")
+    )  # control only: busy
+    o = runner(lab, clock).run([one({"iperf": {"from": "br1", "seconds": 16}})])[0]
+    assert o.failure == (
+        "step 1 iperf: not within 3.0s: iperf3 to 10.0.10.10 isn't running (1 connections); is the server busy?"
+    )
+    assert calls[0] == "ss -Htn state established '( dport = :5201 )'"
 
 
 # ---- Report and CLI ----------------------------------------------------------------------

@@ -14,7 +14,9 @@ for n in hub br1 br2; do
     cp "$PKI_OUT/sdwan-ca.crl.pem" "$HERE/build/pki/$n/x509crl/sdwan-ca.crl"
   fi
   if docker ps --format '{{.Names}}' 2>/dev/null | grep -qx "clab-sdwan-$n"; then
-    docker exec "clab-sdwan-$n" sh -c 'cp /lab/pki/x509crl/sdwan-ca.crl /etc/swanctl/x509crl/ && swanctl --load-creds --noprompt'
+    # Flush charon's cache too: it holds the last CRL it checked against and uses that
+    # one first while it's still valid, so a freshly loaded CRL would be ignored.
+    docker exec "clab-sdwan-$n" sh -c 'cp /lab/pki/x509crl/sdwan-ca.crl /etc/swanctl/x509crl/ && swanctl --load-creds --noprompt && swanctl --flush-certs --type x509_crl'
   fi
 done
 # The controller re-reads its CRL when the file changes; no restart needed.
