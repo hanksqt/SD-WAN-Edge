@@ -164,3 +164,13 @@ The scenarios were written in phase 8. Running them for real turned up four prob
 **B07 behaves the way IKEv2 says it should.** The spec wasn't sure. With PFS dropped from br2's ESP proposal, the first CHILD_SA comes up because IKE_AUTH carries no key exchange, and the hub ignores DH groups there. The forced rekey's CREATE_CHILD_SA then gets NO_PROP. The scenario takes under 2 s because nothing has to time out.
 
 The slow group passed on its first run. B06 measured `probe_s` 2.13 s against DPD's 170.72 s, so the agent sees a dead path about 80 times sooner than IKE does. I changed its title from "about 1 s" to "about 2 s" for the reason in phase 9. L01 ran ten minutes of voice through random brownouts, loss and blackouts: 0.63% lost, longest gap 2.08 s (the blackout failovers), MOS 4.36. Its check didn't record those numbers, so I read them from the receiver; it records them now.
+
+## Phase 13: lab CI (2026-12-08)
+
+`make report`, the decision logs and L01 were already in place from phases 8 and 12, so this phase is mostly the workflow.
+
+I took lab-ci.yml from the spec with four changes. Containerlab is pinned to 0.77.0, the version I build on, instead of whatever the install script fetches that day. If the runner's cloud kernel is missing a module, the step installs linux-modules-extra and tries again. The failure diagnostics read routes with `ip route show table all` and agent state with `sdwan lab state`, rather than hard-coding table numbers and the metrics port in YAML.
+
+The fourth change is a real bug. The spec ran the nightly slow group after the break group, but B01, the last break scenario, revokes br2 for good. Every slow scenario starts with a reset that waits for all classes on their preferred paths, br2's included, so B06 and L01 would have timed out every night. The slow group now runs between core and break.
+
+The job summary used to put every recorded value in one table cell. The report now has the pass/fail table first, then a separate "Recorded" table with one value per row.

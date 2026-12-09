@@ -1,0 +1,133 @@
+name: lab-ci
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+  schedule:
+    # Nightly: B06 (DPD, about 3 minutes) and L01 (10 minute soak).
+    - cron: "23 7 * * *"
+  workflow_dispatch:
+    inputs:
+      slow:
+        description: Run the slow group (about 15 extra minutes)
+        type: boolean
+        default: false
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # The real thing: PKI, images, render, deploy, every core and break scenario,
+  # decision logs, destroy.
+  lab:
+    name: lab (build, deploy, prove, destroy)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      CLAB: sudo containerlab   # the runner user isn't in clab_admins; the Makefile reads this
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+          cache: pip
+
+      - name: Install sdwan
+        run: pip install -e .
+
+      - name: Kernel modules the lab needs
+        run: |
+          mods="8021q ip_vti esp4 xfrm_user ifb sch_netem sch_htb sch_ingress cls_u32 cls_matchall act_mirred nft_ct"
+          # shellcheck disable=SC2086
+          if ! sudo modprobe -a $mods; then   # some live in linux-modules-extra on cloud kernels
+            sudo apt-get update -q
+            sudo apt-get install -y -q "linux-modules-extra-$(uname -r)"
+            sudo modprobe -a $mods
+          fi
+
+      - name: Install containerlab (the version the lab is built on)
+        run: bash -c "$(curl -sL https://get.containerlab.dev)" -- -v 0.77.0
+
+      - name: Versions
+        run: |
+          containerlab version
+          docker --version
+          uname -r
+
+      - name: PKI
+        run: make pki pki-check
+
+      - name: Images
+        run: make images
+
+      - name: Render
+        run: make render SDWAN=sdwan
+
+      - name: Deploy
+        run: make deploy
+
+      - name: Wait for every node, then the base checks
+        run: |
+          sdwan lab wait --timeout 300
+          sdwan lab check underlay
+          sdwan lab check ike
+          sdwan lab check overlay
+          sdwan lab check classes
+
+      - name: Core scenarios
+        run: make scenarios GROUP=core SDWAN=sdwan
+
+      # Before break: B01 (last in break) revokes br2 for good, and every later
+      # scenario's reset would wait for br2's paths.
+      - name: Slow scenarios (nightly or on request)
+        if: github.event_name == 'schedule' || inputs.slow
+        run: make scenarios GROUP=slow SDWAN=sdwan
+
+      - name: Break scenarios
+        run: make scenarios GROUP=break SDWAN=sdwan
+
+      # Runs even when something above failed, so a red build still explains itself.
+      - name: Decision logs
+        if: always()
+        run: make report || true
+
+      - name: Job summary
+        if: always()
+        run: |
+          {
+            echo "# SD-WAN Edge lab"
+            for f in reports/scenarios-*.md; do
+              if [ -f "$f" ]; then cat "$f"; echo; fi
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Diagnostics on failure
+        if: failure()
+        run: |
+          make status || true
+          for n in hub br1 br2 isp-a isp-b br1-host br2-host dc-srv ctl; do
+            echo "### $n"; docker logs --tail 60 "clab-sdwan-$n" 2>&1 || true
+          done
+          for n in hub br1 br2; do
+            echo "### $n swanctl";  docker exec "clab-sdwan-$n" swanctl --list-sas --noblock || true
+            echo "### $n charon";   docker exec "clab-sdwan-$n" tail -n 60 /var/log/charon.log || true
+            echo "### $n state";    sdwan lab state "$n" || true
+            echo "### $n rules";    docker exec "clab-sdwan-$n" sh -c 'ip rule; ip route show table all | grep -v "table local"' || true
+          done
+          docker exec clab-sdwan-isp-a tc qdisc show || true
+          docker exec clab-sdwan-isp-b tc qdisc show || true
+
+      - name: Upload reports
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: lab-reports
+          path: reports/
+          if-no-files-found: ignore
+
+      - name: Destroy
+        if: always()
+        run: make destroy

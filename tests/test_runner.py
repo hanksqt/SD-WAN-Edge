@@ -706,14 +706,16 @@ def test_report_md_and_json(tmp_path):
     md, js = report.write(outcomes, "core", tmp_path / "r" / "scenarios-core.md")
     text = md.read_text()
     assert "1 of 2 passed in 27 s." in text
+    assert "| S07 | Blackout \\| failover | PASS | 12.3 s |  |" in text
     assert (
-        "| S07 | Blackout \\| failover | PASS | 12.3 s | failover_s: 1.3; voice: loss 0.0%, gap 0.0 ms, jitter 0.4 ms, latency 8.3 ms, MOS 4.41 |  |"
+        "| S08 | Brownout | FAIL | 15.0 s | step 2 wait_class: not within 15s (cleanup: cleanup 1 exec: rc 1) |"
         in text
     )
-    assert (
-        "| S08 | Brownout | FAIL | 15.0 s |  | step 2 wait_class: not within 15s (cleanup: cleanup 1 exec: rc 1) |"
-        in text
+    assert text.endswith(
+        "## Recorded\n\n| ID | Record | Value |\n|---|---|---|\n| S07 | failover_s | 1.3 |\n"
+        "| S07 | voice | loss 0.0%, gap 0.0 ms, jitter 0.4 ms, latency 8.3 ms, MOS 4.41 |\n"
     )
+    assert "## Recorded" not in report.render_md(outcomes[1:], "core")
     data = json.loads(js.read_text())
     assert (data["passed"], data["failed"], data["scenarios"][0]["records"]["failover_s"]) == (1, 1, 1.3)
 

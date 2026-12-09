@@ -30,15 +30,21 @@ def render_md(outcomes: list[Outcome], group: str) -> str:
         "",
         f"{passed} of {len(outcomes)} passed in {total:.0f} s.",
         "",
-        "| ID | Title | Result | Duration | Recorded | First failing step |",
-        "|---|---|---|---|---|---|",
+        "| ID | Title | Result | Duration | First failing step |",
+        "|---|---|---|---|---|",
     ]
     for o in outcomes:
-        rec = "; ".join(f"{k}: {_value(v)}" for k, v in o.records.items())
         fail = o.failure + (f" (cleanup: {o.cleanup_failure})" if o.cleanup_failure else "")
-        cells = [o.id, o.title, "PASS" if o.ok else "FAIL", f"{o.duration_s:.1f} s", rec, fail]
-        lines.append("| " + " | ".join(_cell(c) for c in cells) + " |")
+        cells = [o.id, o.title, "PASS" if o.ok else "FAIL", f"{o.duration_s:.1f} s", fail]
+        lines.append(_row(cells))
+    records = [_row([o.id, k, _value(v)]) for o in outcomes for k, v in o.records.items()]
+    if records:  # the timings and voice numbers, one per row, after the pass/fail table
+        lines += ["", "## Recorded", "", "| ID | Record | Value |", "|---|---|---|", *records]
     return "\n".join(lines) + "\n"
+
+
+def _row(cells: list) -> str:
+    return "| " + " | ".join(_cell(c) for c in cells) + " |"
 
 
 def write(outcomes: list[Outcome], group: str, md_path: str | Path) -> tuple[Path, Path]:

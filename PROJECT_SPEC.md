@@ -33,6 +33,7 @@ My workspace can't create network namespaces or load IPsec state, so nothing tha
 | VoIP stream statistics and MOS | Tested | Loss, longest gap, duplicates, latency, jitter; MOS values checked |
 | strongSwan option names and defaults | Checked against the docs | The `swanctl.conf(5)`, `strongswan.conf(5)` and `swanctl(8)` man pages from Ubuntu 24.04's strongSwan 5.9.13 packages, and strongSwan's route-based VPN page. Which plugin ships in which package was read from the `.deb` files |
 | WSL kernel features (VTI, ESP, AES-GCM, IFB, netem, HTB, u32, VLAN, nftables) | Checked | Microsoft's WSL 6.6.107.1 kernel config, then the build workstation's running 6.18.58.1 kernel (`/proc/config.gz` and `modules.dep`): every module in W1 is there as a loadable module, nft `exthdr`, `rt` and `objref` are built in, still no XFRM interfaces and no ChaCha20-Poly1305 |
+| Phase 13 lab CI: lab-ci.yml from section 5.4, with containerlab pinned, the slow group moved before break (B01 would break its resets) and a separate table of recorded values in the report | Written, first CI run pending | `.github/workflows/lab-ci.yml` |
 | Phase 12 scenarios: S13, S14, the whole break group (B01 to B05, B07) and the slow group (B06, L01) pass; B06 probe_s 2.13, dpd_s 170.72; L01 0.63% loss, longest gap 2.08 s, MOS 4.36 | Tested | `make scenarios ONLY=S13,S14`, `make break`, `make slow` |
 | Phase 11 Prometheus and Grafana: 3 targets up, every panel answers, the voice path panel shows S07's switch and the return | Tested | `make obs`, `make scenarios ONLY=S07`, the dashboard at localhost:3000 |
 | Phase 10 controller: B03 and B04 pass; the controller tests run over real mutual TLS with the phase 2 PKI, revocation included | Tested | `make scenarios GROUP=break ONLY=B03,B04`, `pytest -m openssl` |
@@ -4009,11 +4010,16 @@ jobs:
 
       - name: Kernel modules the lab needs
         run: |
-          sudo modprobe -a 8021q ip_vti esp4 xfrm_user ifb sch_netem sch_htb sch_ingress \
-            cls_u32 cls_matchall act_mirred nft_ct
+          mods="8021q ip_vti esp4 xfrm_user ifb sch_netem sch_htb sch_ingress cls_u32 cls_matchall act_mirred nft_ct"
+          # shellcheck disable=SC2086
+          if ! sudo modprobe -a $mods; then   # some live in linux-modules-extra on cloud kernels
+            sudo apt-get update -q
+            sudo apt-get install -y -q "linux-modules-extra-$(uname -r)"
+            sudo modprobe -a $mods
+          fi
 
-      - name: Install containerlab
-        run: bash -c "$(curl -sL https://get.containerlab.dev)"
+      - name: Install containerlab (the version the lab is built on)
+        run: bash -c "$(curl -sL https://get.containerlab.dev)" -- -v 0.77.0
 
       - name: Versions
         run: |
@@ -4044,12 +4050,14 @@ jobs:
       - name: Core scenarios
         run: make scenarios GROUP=core SDWAN=sdwan
 
-      - name: Break scenarios
-        run: make scenarios GROUP=break SDWAN=sdwan
-
+      # Before break: B01 (last in break) revokes br2 for good, and every later
+      # scenario's reset would wait for br2's paths.
       - name: Slow scenarios (nightly or on request)
         if: github.event_name == 'schedule' || inputs.slow
         run: make scenarios GROUP=slow SDWAN=sdwan
+
+      - name: Break scenarios
+        run: make scenarios GROUP=break SDWAN=sdwan
 
       # Runs even when something above failed, so a red build still explains itself.
       - name: Decision logs
@@ -4060,7 +4068,7 @@ jobs:
         if: always()
         run: |
           {
-            echo "## SD-WAN Edge"
+            echo "# SD-WAN Edge lab"
             for f in reports/scenarios-*.md; do
               if [ -f "$f" ]; then cat "$f"; echo; fi
             done
@@ -4076,8 +4084,8 @@ jobs:
           for n in hub br1 br2; do
             echo "### $n swanctl";  docker exec "clab-sdwan-$n" swanctl --list-sas --noblock || true
             echo "### $n charon";   docker exec "clab-sdwan-$n" tail -n 60 /var/log/charon.log || true
-            echo "### $n state";    curl -s "http://$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' clab-sdwan-$n):9101/state" || true
-            echo "### $n rules";    docker exec "clab-sdwan-$n" sh -c 'ip rule; for t in 110 120 130 140; do ip route show table $t; done' || true
+            echo "### $n state";    sdwan lab state "$n" || true
+            echo "### $n rules";    docker exec "clab-sdwan-$n" sh -c 'ip rule; ip route show table all | grep -v "table local"' || true
           done
           docker exec clab-sdwan-isp-a tc qdisc show || true
           docker exec clab-sdwan-isp-b tc qdisc show || true
