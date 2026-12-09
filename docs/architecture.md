@@ -1,6 +1,6 @@
 # Architecture
 
-This is the lab in diagrams, then one voice packet's trip from br1-host to dc-srv, then what happens when the mpls link dies under it. The numbers in the timeline are measured, not estimated.
+This is the lab in diagrams, then one voice packet's trip from br1-host to dc-srv, then what happens when the mpls link dies under it. Every time in the timeline is one I measured.
 
 ## The topology
 

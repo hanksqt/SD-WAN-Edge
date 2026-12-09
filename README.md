@@ -65,11 +65,11 @@ Traffic is split into four classes, and each one has its own SLA and preferred o
 
 **Intent as code.** One YAML file, [intents/intent.yaml](intents/intent.yaml), describes the sites, transports, classes and SLAs. `sdwan render` turns it into each edge's swanctl.conf, network.sh, nftables.nft, qos.sh and agent config. The rendered files are golden tested, so a template change shows up as a diff in review.
 
-**Route-based IPsec.** Each tunnel is a VTI with a key, and the key is the mark on its IPsec SA. Sending a packet to `vti-mpls` or `vti-inet` is how you pick the tunnel. Traffic selectors are 0.0.0.0/0, so IPsec never decides where traffic goes; routing does.
+**Route-based IPsec.** Each tunnel is a VTI with a key, and the key is the mark on its IPsec SA. Sending a packet to `vti-mpls` or `vti-inet` is how you pick the tunnel. Traffic selectors are 0.0.0.0/0, so routing picks the path and IPsec just encrypts whatever it's handed.
 
 **Classification and the trust boundary.** nftables on the LAN side sets a firewall mark and rewrites DSCP for every packet. A host can't mark its own traffic EF and jump the queue. One `ip rule` per class sends each mark to its own routing table.
 
-**Probes and path selection.** The agent sends a probe down every tunnel every 200 ms and keeps the last 5 seconds. Once a second it checks each class against its SLA. A dead path is left within about 2 s. A path that's only out of SLA has to fail three rounds in a row first, and the agent only moves back to a preferred path after 30 s of clean probes. That hysteresis is what keeps voice from bouncing between two bad links. If nothing meets the SLA, it takes the best of the worst; if nothing is up, traffic hits a blackhole instead of leaking out in clear text.
+**Probes and path selection.** The agent sends a probe down every tunnel every 200 ms and keeps the last 5 seconds. Once a second it checks each class against its SLA. A dead path is left within about 2 s. A path that's only out of SLA has to fail three rounds in a row first, and the agent only moves back to a preferred path after 30 s of clean probes. That hysteresis keeps voice from bouncing between two bad links. If nothing meets the SLA, it takes the best of the worst; if nothing is up, traffic hits a blackhole instead of leaking out in clear text.
 
 **WAN QoS.** HTB on each WAN interface, matched on the outer DSCP that strongSwan copies from the inner packet. Voice gets a policed priority queue, so a saturating file transfer doesn't touch it.
 
@@ -144,7 +144,7 @@ Ranges are across every run since the last fix that touched them, on my workstat
 | Voice on a full 20 Mbit/s link, HTB vs one FIFO (S13) | 8 ms vs 45 to 56 ms one way, 0% loss in both | under 1% loss with HTB |
 | 10 minutes of voice through random faults (L01) | 0.63 to 0.68% loss, longest gap 2.1 s, MOS 4.36 | MOS 4.0, gap 3 s |
 
-The FIFO in S13 didn't drop voice. One TCP flow keeps its 100 packet queue nearly full but rarely overflows it, so what you lose without QoS here is latency, not packets.
+The FIFO in S13 didn't drop voice. One TCP flow keeps its 100 packet queue nearly full but rarely overflows it, so voice just sits in that queue for an extra 40 ms or so.
 
 ## Why not vendor images
 
@@ -182,13 +182,3 @@ tests/                unit tests and golden render output
 docs/                 architecture, decisions, scenarios, vendor mappings
 sdwan.clab.yml        the Containerlab topology
 ```
-
-## Related projects
-
-- [Routing-Lab-as-Code](https://github.com/hanksqt/Routing-Lab-as-Code): OSPF and BGP in Containerlab, the routing this lab deliberately leaves out.
-- [PKI-and-TLS-Inspection](https://github.com/hanksqt/PKI-and-TLS-Inspection): the same PKI pattern, with CRL and OCSP, behind a decrypting firewall.
-- [Network-Config-Compliance-Auditor](https://github.com/hanksqt/Network-Config-Compliance-Auditor): audits device configs against YAML baselines, the other half of intent as code.
-
-## License
-
-MIT

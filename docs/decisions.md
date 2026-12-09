@@ -4,7 +4,7 @@ What I decided while building the lab, and what I saw that made me decide it. Th
 
 ## Why VTI and not XFRM interfaces
 
-Most Linux SD-WAN work today uses XFRM interfaces (`if_id`), which are the cleaner design. The WSL kernel I build on has `CONFIG_NET_IPVTI=m` but no `CONFIG_XFRM_INTERFACE`, so I used the older VTI with marks. It works the same way from the agent's point of view: one interface per tunnel, and a route to it picks the tunnel. The catch is that a VTI finds its IPsec policy by using its key as a mark, so keys and class marks share one 32-bit field. They live in separate bits (mask 0xf00), and QoS matches the outer DSCP rather than trusting the mark to survive encryption. On kernel 6.18 it does survive (phase 7), but the DSCP match doesn't depend on that.
+Newer Linux IPsec setups often use XFRM interfaces (`if_id`), and they're the cleaner design. The WSL kernel I build on has `CONFIG_NET_IPVTI=m` but no `CONFIG_XFRM_INTERFACE`, so I used the older VTI with marks. It works the same way from the agent's point of view: one interface per tunnel, and a route to it picks the tunnel. The catch is that a VTI finds its IPsec policy by using its key as a mark, so keys and class marks share one 32-bit field. They live in separate bits (mask 0xf00), and QoS matches the outer DSCP rather than trusting the mark to survive encryption. On kernel 6.18 it does survive (phase 7), but the DSCP match doesn't depend on that.
 
 ## Why hub and spoke
 
@@ -12,7 +12,7 @@ Four tunnels instead of six, one policy direction, and every branch's traffic go
 
 ## Why the probes ride the priority queue
 
-Probes are marked CS6 and land in the voice queue, the same way commercial SD-WAN treats BFD. The trade-off is that a probe never waits behind my own iperf transfer, so it can't see congestion in the lower queues. I wanted that. The question the agent answers is "is this path healthy", not "is my own bulk traffic filling the link". QoS handles the second one.
+Probes are marked CS6 and land in the voice queue, the same way commercial SD-WAN treats BFD. The trade-off is that a probe never waits behind my own iperf transfer, so it can't see congestion in the lower queues. I wanted that. The agent's job is to judge the path. Whether my own bulk traffic is filling the link is QoS's problem.
 
 ## Why no routing protocol
 
@@ -104,7 +104,7 @@ hub-mpls: #1, ESTABLISHED, IKEv2, cc5d879bc09a9868_i* 85d3828bf86217ed_r
 
 ## Phase 5: underlay (2026-12-08)
 
-All 9 underlay checks passed on the first deploy except one, and that one was the check, not the lab. Measured RTTs: mpls 17.9 ms from br1 and 17.7 ms from br2 (baseline 16), inet 42.2 and 44.1 ms (baseline 40).
+All 9 underlay checks passed on the first deploy except one, and the bug in that one was in the check itself. Measured RTTs: mpls 17.9 ms from br1 and 17.7 ms from br2 (baseline 16), inet 42.2 and 44.1 ms (baseline 40).
 
 The fail-closed capture counted 1 packet on every port. tcpdump prints a bare newline on stdout when it exits, and `wc -l` counted it. Captures now count non-empty lines (`grep -c .`). To be sure the capture isn't blind, I counted ICMP on isp-a eth2 while br1 pinged the hub: 6 packets, 3 each way.
 
@@ -125,13 +125,13 @@ What I saw while it was up:
 
 The rendered nftables and qos.sh had been loading since phase 5, and `nft -c` inside the node image passes for all three sites. `sdwan lab check classes` passed on the first run against the live lab, so nothing in the templates changed.
 
-The spec's route check was wrong, not the lab. `ip route get 10.0.10.10 mark 0x100` on br1 answers `vti-inet` for every mark, because without `iif` it asks about br1's own traffic and rule 950 (`iif lo`, W27) sends that to table 140 before the class rules. Asking as forwarded traffic (`from 10.1.10.10 iif eth1.10 mark 0x100`) gives `vti-mpls` for voice and interactive and `vti-inet` for bulk and default, which is what the intent says.
+This time the spec's route check was the problem. `ip route get 10.0.10.10 mark 0x100` on br1 answers `vti-inet` for every mark, because without `iif` it asks about br1's own traffic and rule 950 (`iif lo`, W27) sends that to table 140 before the class rules. Asking as forwarded traffic (`from 10.1.10.10 iif eth1.10 mark 0x100`) gives `vti-mpls` for voice and interactive and `vti-inet` for bulk and default, which is what the intent says.
 
 Why the mask is 0xf00 (W11): VTI keys are 11 to 22 and class marks 0x100 to 0x400. Every class rule matches `fwmark X/0xf00`, so a packet carrying only a key never hits a class table, and a packet with a class mark can't be mistaken for a tunnel. `sdwan lint` rejects a key with bits in 0xf00.
 
 Why QoS matches the outer DSCP and not the mark (W34): the spec guessed the mark might not survive encryption. I checked with a throwaway nft counter table in br1's postrouting: outer ESP leaving eth2 carried mark 0x100 for a voice ping, and UDP 4500 leaving eth3 carried 0x400 for a default ping. So on kernel 6.18 the inner class mark does survive, and it's not the VTI key. I kept the DSCP match anyway. A `set_mark_out` on an SA would overwrite the mark, and the outer DSCP is what the ISP sees.
 
-What `ip route get ... mark` asks: "if a packet with this mark arrived on this interface from this source, which table and device would the policy rules pick". It's a dry run of the rule walk, not of nftables, so it shows the routing half of classification. The capture and the tc counters show the other half: the mark and DSCP the edge really set.
+What `ip route get ... mark` asks: "if a packet with this mark arrived on this interface from this source, which table and device would the policy rules pick". It's a dry run of the rule walk, not of nftables, so it shows the routing half of classification. The capture and the tc counters show the other half: the mark and DSCP the edge set.
 
 ## Phase 8: VoIP tool and the scenario runner (2026-12-08)
 
@@ -163,13 +163,13 @@ The controller code from the spec worked as written. The tests run it over real 
 
 B03 couldn't pass as the spec wrote it. Its step 7 pushes `intents/demos/broken.yaml` to show the controller keeps the last good policy, but the `push_intent` step was defined as "the same as `make push`", which lints first and refuses that file. The scenario never reached the controller. Now the runner's `push_intent` copies the file as it is, and `make push` and `sdwan lab push-intent` still lint. The controller's log shows it working: `intent rejected, keeping the previous policy: app_classes: marks must be unique`.
 
-B04's times depend on where the edge's 10 s poll is when the intent lands: 2.6 and 8.1 s in two runs. The spec said "about 11 s", which is the worst case, not the typical one.
+B04's times depend on where the edge's 10 s poll is when the intent lands: 2.6 and 8.1 s in two runs. The spec said "about 11 s", which is the worst case.
 
 At boot every branch's first policy poll fails with "No route to host", because it runs before the tunnel is up. The next one, 10 s later, succeeds. The agent now logs reachability when it changes, so that first failure shows up in `docker logs` once instead of never.
 
 ## Phase 11: Prometheus and Grafana (2026-12-08)
 
-The spec says to build the dashboard in the Grafana UI and export it. I wrote the JSON directly instead (classic model, which Grafana 13 still provisions), then opened it in a browser to check every panel. A test now checks it against the code: the Prometheus targets match the management addresses in `sdwan.clab.yml`, the datasource matches the Makefile, and every query names a metric the agent really exports.
+The spec says to build the dashboard in the Grafana UI and export it. I wrote the JSON directly instead (classic model, which Grafana 13 still provisions), then opened it in a browser to check every panel. A test now checks it against the code: the Prometheus targets match the management addresses in `sdwan.clab.yml`, the datasource matches the Makefile, and every query names a metric the agent exports.
 
 The voice path panel changed. The spec's query, `sdwan_class_path{class="voice"} == 1` with a value mapping that shows the transport label, can't work: a value mapping maps numbers to fixed text and has no way to print a label. Mapping mpls to 1 and inet to 2 in the query would work, but it puts transport names in the dashboard, and rule 2 says names come from the intent. So the panel has one row per path, green when that path carries voice. During S07 you watch br1's green bar jump from the mpls row to the inet row and come back about 50 s later.
 

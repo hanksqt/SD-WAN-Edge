@@ -17,7 +17,7 @@ Then, for every peer and every class, once a second:
 
 1. A path that's down is never used.
 2. A path is compliant if it's up and meets every threshold in the class's SLA.
-3. Keep the current path while it's up and compliant. Stickiness is what stops traffic bouncing around.
+3. Keep the current path while it's up and compliant. That stickiness stops traffic bouncing around.
 4. Move back to a more preferred path only after it's been compliant for 30 s without a break (the hold-down).
 5. Leave the current path at once if it's down. If it's only out of SLA, leave after 3 rounds in a row.
 6. When leaving, take the first compliant path in preference order. If none is compliant, take the up path with the lowest loss, then the lowest RTT ("best of the worst"). If nothing is up, return no path, and traffic hits the blackhole route instead of leaking out in clear text.
@@ -33,7 +33,7 @@ What that means in time:
 | Recovery | the losses age out of the window, 30 s of clean probes, then the next round | 35.95 to 36.98 s |
 | Policy push | up to one 10 s controller poll, then the next round | 2.6 to 10.2 s |
 
-The probes are marked CS6 and ride the voice queue, like BFD. They measure the path, not my own bulk transfer filling it.
+The probes are marked CS6 and ride the voice queue, like BFD. That way my own bulk transfer filling the link can't make a healthy path look bad.
 
 ## The scenarios
 
