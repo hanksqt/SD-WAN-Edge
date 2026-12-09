@@ -1,6 +1,30 @@
 # Decisions
 
-What I decided while building the lab, and what I saw that made me decide it.
+What I decided while building the lab, and what I saw that made me decide it. The first five are the design choices. After them comes a log, one entry per build phase.
+
+## Why VTI and not XFRM interfaces
+
+Most Linux SD-WAN work today uses XFRM interfaces (`if_id`), which are the cleaner design. The WSL kernel I build on has `CONFIG_NET_IPVTI=m` but no `CONFIG_XFRM_INTERFACE`, so I used the older VTI with marks. It works the same way from the agent's point of view: one interface per tunnel, and a route to it picks the tunnel. The catch is that a VTI finds its IPsec policy by using its key as a mark, so keys and class marks share one 32-bit field. They live in separate bits (mask 0xf00), and QoS matches the outer DSCP rather than trusting the mark to survive encryption. On kernel 6.18 it does survive (phase 7), but the DSCP match doesn't depend on that.
+
+## Why hub and spoke
+
+Four tunnels instead of six, one policy direction, and every branch's traffic goes through one place I can watch. The cost is real: br1 to br2 crosses the WAN twice, and the hub is a single point of failure. A real network would add on-demand spoke to spoke tunnels, like DMVPN phase 3. For a lab about path selection, hub and spoke keeps the number of things that can go wrong small enough to reason about.
+
+## Why the probes ride the priority queue
+
+Probes are marked CS6 and land in the voice queue, the same way commercial SD-WAN treats BFD. The trade-off is that a probe never waits behind my own iperf transfer, so it can't see congestion in the lower queues. I wanted that. The question the agent answers is "is this path healthy", not "is my own bulk traffic filling the link". QoS handles the second one.
+
+## Why no routing protocol
+
+Prefixes come from the intent file, not OSPF, BGP or anything like OMP. My Routing-Lab-as-Code project already covers routing protocols, and leaving them out here means every path decision is the agent's and nothing else's. When voice moves, there's exactly one process that moved it and one log line that says why. The price is that adding a site means editing the intent and re-rendering, which is fine for three sites and wouldn't be for three hundred.
+
+## What I'd do differently
+
+I'd measure timing before writing the timing table. The spec said a blackout is detected in 1 s, and it's 1.8 to 2.2 s, because a probe isn't lost until its timeout expires. I only found out because S07 came within 0.7 s of its limit. The fix (a down-only round every 100 ms) was small, but the wrong number had already gone into three tables.
+
+I'd test the security pieces against the real consumer earlier. The PKI tests used `openssl verify` and passed for ten phases while strongSwan quietly ignored the CRL, because it looks CRLs up by key ID and `openssl` doesn't. The controller tests had the same blind spot from the other side. A revocation test that goes through charon would have caught it in phase 6.
+
+And I'd use XFRM interfaces on a kernel that has them.
 
 ## Phase 3: the VTI spike (2026-12-08)
 
@@ -174,3 +198,13 @@ I took lab-ci.yml from the spec with four changes. Containerlab is pinned to 0.7
 The fourth change is a real bug. The spec ran the nightly slow group after the break group, but B01, the last break scenario, revokes br2 for good. Every slow scenario starts with a reset that waits for all classes on their preferred paths, br2's included, so B06 and L01 would have timed out every night. The slow group now runs between core and break.
 
 The job summary used to put every recorded value in one table cell. The report now has the pass/fail table first, then a separate "Recorded" table with one value per row.
+
+## Phase 14: docs (2026-12-08)
+
+`make all` from a destroyed lab passed on my workstation, and lab-ci's first run on GitHub passed every base check, 14 of 14 core and 6 of 6 break in 11.5 minutes. Nothing in the workflow needed a second try.
+
+Writing the docs turned up three things the spec still had wrong, all fixed in it: the failover timeline in 2.10 (still the old 1 s detection), the packet walk saying the VTI overwrites the packet's mark (phase 7 measured that it doesn't), and B06's title. I checked the vendor mapping rows that were marked "from memory": Cisco's BFD defaults are a 1000 ms hello and a multiplier of 7, and Catalyst SD-WAN distributes IPsec keys through OMP instead of running IKE between edges.
+
+The job summary only went to the GitHub summary page, so the recorded timings weren't in the log. The step now tees it into the log too.
+
+What's left is mine to do by hand: the interview notes in my own words, the resume bullets, and the fresh clone test in a new WSL distro.

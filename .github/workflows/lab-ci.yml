@@ -102,7 +102,7 @@ jobs:
             for f in reports/scenarios-*.md; do
               if [ -f "$f" ]; then cat "$f"; echo; fi
             done
-          } >> "$GITHUB_STEP_SUMMARY"
+          } | tee -a "$GITHUB_STEP_SUMMARY"   # in the log too, so `gh run view --log` has the numbers
 
       - name: Diagnostics on failure
         if: failure()

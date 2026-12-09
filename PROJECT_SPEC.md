@@ -33,7 +33,8 @@ My workspace can't create network namespaces or load IPsec state, so nothing tha
 | VoIP stream statistics and MOS | Tested | Loss, longest gap, duplicates, latency, jitter; MOS values checked |
 | strongSwan option names and defaults | Checked against the docs | The `swanctl.conf(5)`, `strongswan.conf(5)` and `swanctl(8)` man pages from Ubuntu 24.04's strongSwan 5.9.13 packages, and strongSwan's route-based VPN page. Which plugin ships in which package was read from the `.deb` files |
 | WSL kernel features (VTI, ESP, AES-GCM, IFB, netem, HTB, u32, VLAN, nftables) | Checked | Microsoft's WSL 6.6.107.1 kernel config, then the build workstation's running 6.18.58.1 kernel (`/proc/config.gz` and `modules.dep`): every module in W1 is there as a loadable module, nft `exthdr`, `rt` and `objref` are built in, still no XFRM interfaces and no ChaCha20-Poly1305 |
-| Phase 13 lab CI: lab-ci.yml from section 5.4, with containerlab pinned, the slow group moved before break (B01 would break its resets) and a separate table of recorded values in the report | Written, first CI run pending | `.github/workflows/lab-ci.yml` |
+| Phase 13 lab CI: lab-ci.yml from section 5.4, with containerlab pinned, the slow group moved before break (B01 would break its resets) and a separate table of recorded values in the report. First run green: every base check, 14 of 14 core, 6 of 6 break, 11.5 minutes on a free runner. `make all` from a destroyed lab also passes on the workstation | Tested (nightly pending) | lab-ci run 48205950961 |
+| Phase 14 docs: README from 6.1, architecture, scenarios, decisions, vendor mappings checked against Cisco and Palo Alto docs, the S07 dashboard capture. Interview notes, resume bullets and the fresh clone test are Hank's | Written | `README.md`, `docs/` |
 | Phase 12 scenarios: S13, S14, the whole break group (B01 to B05, B07) and the slow group (B06, L01) pass; B06 probe_s 2.13, dpd_s 170.72; L01 0.63% loss, longest gap 2.08 s, MOS 4.36 | Tested | `make scenarios ONLY=S13,S14`, `make break`, `make slow` |
 | Phase 11 Prometheus and Grafana: 3 targets up, every panel answers, the voice path panel shows S07's switch and the return | Tested | `make obs`, `make scenarios ONLY=S07`, the dashboard at localhost:3000 |
 | Phase 10 controller: B03 and B04 pass; the controller tests run over real mutual TLS with the phase 2 PKI, revocation included | Tested | `make scenarios GROUP=break ONLY=B03,B04`, `pytest -m openssl` |
@@ -376,7 +377,7 @@ Voice from br1-host to dc-srv, normal state:
 1. br1-host sends UDP to 10.0.10.10:5004 from 10.1.20.10. A source rule on the host (`from 10.1.20.10 lookup 20`) sends it out of eth1.20, the voice VLAN (W29).
 2. br1 receives it on eth1.20. nftables `classify` sets mark 0x100 and DSCP EF.
 3. `ip rule fwmark 0x100/0xf00 lookup 110`. Table 110 has `10.0.0.0/16 dev vti-mpls`, which the agent put there.
-4. vti-mpls sets the skb mark to its key (11). The XFRM policy with mark 11 matches, and the CHILD_SA encrypts. The outer header gets DSCP EF copied from the inner header.
+4. vti-mpls looks up the XFRM policy with its key (11) as the mark (the packet's own mark stays the class mark on kernel 6.18, see phase 7 in `docs/decisions.md`). The policy with mark 11 matches, and the CHILD_SA encrypts. The outer header gets DSCP EF copied from the inner header.
 5. The ESP packet leaves eth2. HTB matches outer DSCP EF into class 1:10.
 6. isp-a forwards it (4 ms in, 4 ms out).
 7. hub eth2 receives ESP. The SA with mark 11 decrypts. The inner packet appears on vti-br1-mpls, passes `ip rule to 10.0.0.0/16 lookup main` and goes out eth1 to dc-srv.
@@ -386,11 +387,12 @@ Blackout on br1 mpls at t = 0:
 | Time | What happens |
 |---|---|
 | 0.0 s | isp-a starts dropping everything on eth2 (both directions) |
-| 0.2 to 1.0 s | Five probes on vti-mpls get no reply. The agent marks `hub/mpls` down |
-| at most 2.0 s | Next evaluation: voice and interactive switch to inet with reason `path_down`. The agent runs `ip route replace 10.0.0.0/16 dev vti-inet table 110` (and 120) |
-| at most 2.0 s | Voice packets now leave as ESP-in-UDP on eth3. The receiver on dc-srv counts the gap (about 50 to 100 lost packets at 50 pps) |
-| about 30 s or more | IKE notices much later through DPD retransmits (W18). The agent doesn't wait for IKE |
-| restore + 30 to 36 s | Probes come back. Once the lost probes age out of the window and mpls has been compliant for 30 s, voice preempts back with reason `preempt_preferred` |
+| 0.2 to 1.0 s | Five probes on vti-mpls go out and get no reply |
+| 1.8 to 2.2 s | The fifth probe's 1 s timeout expires and the agent marks `hub/mpls` down (phase 9 measured this; the first draft said 1 s) |
+| within 0.1 s more | The next down-only round switches voice and interactive to inet with reason `path_down`. The agent runs `ip route replace 10.0.0.0/16 dev vti-inet table 110` (and 120) |
+| 1.83 to 2.24 s (measured) | Voice packets now leave as ESP-in-UDP on eth3. The receiver on dc-srv counts a gap of about 2 s |
+| about 170 s | IKE notices much later through DPD retransmits (W18; B06 measured 170.7 s). The agent doesn't wait for IKE |
+| restore + 36 to 37 s | Probes come back. Once the lost probes age out of the window and mpls has been compliant for 30 s, voice preempts back with reason `preempt_preferred` |
 
 ### 2.11 Traffic flows and ports
 
@@ -503,7 +505,7 @@ Every scenario lives in `verify/scenarios.yaml` (phase 8) and runs in CI. Break 
 | B05 | break | A forced CHILD_SA rekey (with PFS) loses no voice packets | zero voice loss across a forced CHILD_SA rekey, child now shows ECP_384 |
 | B07 | break | A PFS-only mismatch passes the first CHILD_SA and fails at rekey | first CHILD_SA comes up, the rekey fails with NO_PROPOSAL_CHOSEN |
 | B01 | break | Revoking br2 cuts br2 off (IKE and controller) and nobody else | br2 gets AUTHENTICATION_FAILED, controller rejects br2, br1 unaffected |
-| B06 | slow | Probes see a dead path in about 1 s, IKE DPD takes minutes | probes move voice within 3 s, IKE notices after at least 100 s (expected about 165 s) |
+| B06 | slow | Probes see a dead path in about 2 s, IKE DPD takes minutes | probes move voice within 3 s, IKE notices after at least 100 s (expected about 165 s) |
 | L01 | slow | Ten minutes of voice through random brownouts keeps MOS up | MOS at least 4.0, no voice gap over 3 s through 10 minutes of random impairments |
 
 ## 3. Repo structure and tech stack
@@ -608,7 +610,7 @@ Versions marked "seen" were the current release or package on 2026-12-08. Record
 | Ubuntu (WSL distro) | 24.04 LTS or newer (build workstation: 26.04) | laptop | Only the host tools come from it |
 | Ubuntu (base image) | 24.04 LTS (`ubuntu:24.04`) | every node | Every package version in this table is from noble |
 | Docker Engine | installed by the Containerlab quick setup script (build workstation: Ubuntu's `docker.io` 29.1.3) | WSL | Use Engine inside WSL, not Docker Desktop |
-| Containerlab | 0.83.0 (seen; build workstation had 0.77.0) | WSL, CI | `linux` nodes are privileged by default. Runs without sudo for members of `clab_admins`; the Makefile calls `$(CLAB)` (default `containerlab`) and lab-ci sets `CLAB="sudo containerlab"` |
+| Containerlab | 0.83.0 (seen; build workstation had 0.77.0, and lab-ci pins 0.77.0) | WSL, CI | `linux` nodes are privileged by default. Runs without sudo for members of `clab_admins`; the Makefile calls `$(CLAB)` (default `containerlab`) and lab-ci sets `CLAB="sudo containerlab"` |
 | strongSwan | 5.9.13 (`5.9.13-2ubuntu4.24.04.5`, seen) | hub, br1, br2 | Packages `strongswan-swanctl` (swanctl, vici), `strongswan-charon` (`/usr/lib/ipsec/charon`), `libstrongswan-standard-plugins` (gcm, openssl for ECDSA and ECP, aesni, connmark) |
 | iproute2 | 6.1.0 (`6.1.0-1ubuntu6.4`, seen) | every node | `ip tunnel ... mode vti`, `ip rule`, `tc` |
 | nftables | 1.0.9 (`1.0.9-1ubuntu0.2`, seen) | edges | `ip dscp set`, named counters, `tcp option maxseg size set rt mtu` |
@@ -4072,7 +4074,7 @@ jobs:
             for f in reports/scenarios-*.md; do
               if [ -f "$f" ]; then cat "$f"; echo; fi
             done
-          } >> "$GITHUB_STEP_SUMMARY"
+          } | tee -a "$GITHUB_STEP_SUMMARY"   # in the log too, so `gh run view --log` has the numbers
 
       - name: Diagnostics on failure
         if: failure()
