@@ -98,7 +98,7 @@ lab-ci does the same thing on a free GitHub runner in about 12 minutes. `make pr
 
 Every scenario lives in [verify/scenarios.yaml](verify/scenarios.yaml). lab-ci runs core and break on every push and the slow group every night. [docs/scenarios.md](docs/scenarios.md) explains the algorithm behind them and what each one proves.
 
-The last lab-ci run ([48205950961](https://github.com/hanksqt/SD-WAN-Edge/actions/runs/48205950961)) passed all 20 core and break scenarios. The slow group's numbers are from my workstation until the first nightly lands.
+The last full lab-ci run ([48208165442](https://github.com/hanksqt/SD-WAN-Edge/actions/runs/48208165442), with the slow group) passed all 22 in 24 minutes on a free runner.
 
 | ID | Scenario | Last result |
 |---|---|---|
@@ -122,8 +122,8 @@ The last lab-ci run ([48205950961](https://github.com/hanksqt/SD-WAN-Edge/action
 | B05 | A forced CHILD_SA rekey (with PFS) loses no voice packets | PASS |
 | B07 | A PFS-only mismatch passes the first CHILD_SA and fails at rekey | PASS |
 | B01 | Revoking br2 cuts br2 off (IKE and controller) and nobody else | PASS |
-| B06 | Probes see a dead path in about 2 s, IKE DPD takes minutes | PASS (workstation) |
-| L01 | Ten minutes of voice through random brownouts keeps MOS up | PASS (workstation) |
+| B06 | Probes see a dead path in about 2 s, IKE DPD takes minutes | PASS |
+| L01 | Ten minutes of voice through random brownouts keeps MOS up | PASS |
 
 Here's S07 on the optional Grafana dashboard (`make obs`). br1's mpls goes red, voice jumps to inet, and comes back once mpls has been clean for 30 s:
 
@@ -131,18 +131,18 @@ Here's S07 on the optional Grafana dashboard (`make obs`). br1's mpls goes red, 
 
 ## Numbers
 
-Ranges are across every run on my workstation (WSL2, kernel 6.18) since the last fix that touched them. lab-ci holds the same limits on every push.
+Ranges are across every run since the last fix that touched them, on my workstation (WSL2, kernel 6.18) and on a GitHub runner.
 
 | What | Measured | Limit |
 |---|---|---|
 | mpls blackout, voice moves to inet (S07) | 1.8 to 2.2 s | 3 s |
-| 10% loss on mpls, voice moves to inet (S08) | 4.0 to 5.0 s | 15 s |
+| 10% loss on mpls, voice moves to inet (S08) | 3.9 to 5.0 s | 15 s |
 | Fault clears, voice back on mpls (S09) | 36 to 37 s | 28 to 45 s |
 | mpls flapping every 2 s for 32 s, voice switches (S10) | 1 | 2 |
 | New policy published, voice moves (B04) | 3 to 10 s | 20 s |
-| Dead path: agent probes vs IKE DPD (B06) | 2.1 s vs 171 s | |
+| Dead path: agent probes vs IKE DPD (B06) | 2.1 to 2.2 s vs 158 to 171 s | |
 | Voice on a full 20 Mbit/s link, HTB vs one FIFO (S13) | 8 ms vs 45 to 56 ms one way, 0% loss in both | under 1% loss with HTB |
-| 10 minutes of voice through random faults (L01) | 0.63% loss, longest gap 2.1 s, MOS 4.36 | MOS 4.0, gap 3 s |
+| 10 minutes of voice through random faults (L01) | 0.63 to 0.68% loss, longest gap 2.1 s, MOS 4.36 | MOS 4.0, gap 3 s |
 
 The FIFO in S13 didn't drop voice. One TCP flow keeps its 100 packet queue nearly full but rarely overflows it, so what you lose without QoS here is latency, not packets.
 

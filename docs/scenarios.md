@@ -29,8 +29,8 @@ What that means in time:
 | Event | Why it takes this long | Measured |
 |---|---|---|
 | Blackout | the fifth lost probe times out, then the next 100 ms round acts | 1.83 to 2.24 s |
-| Brownout (10% loss) | the first lost probes take a second or two to time out and show in the window, then 3 full rounds over the SLA | 3.96 to 4.98 s |
-| Recovery | the losses age out of the window, 30 s of clean probes, then the next round | 35.96 to 36.97 s |
+| Brownout (10% loss) | the first lost probes take a second or two to time out and show in the window, then 3 full rounds over the SLA | 3.85 to 4.98 s |
+| Recovery | the losses age out of the window, 30 s of clean probes, then the next round | 35.95 to 36.98 s |
 | Policy push | up to one 10 s controller poll, then the next round | 2.6 to 10.2 s |
 
 The probes are marked CS6 and ride the voice queue, like BFD. They measure the path, not my own bulk transfer filling it.
@@ -48,8 +48,8 @@ Core and break run on every push in lab-ci. The slow group runs every night. Bre
 | S05 | Voice marked EF, outer header carries it | `tos 0xb8` on isp-a, voice loss under 0.5%, MOS 4.3 or better | PASS | |
 | S06 | Each class on its preferred transport | voice and interactive on mpls, bulk and default on inet, both ends | PASS | |
 | S07 | Blackout on mpls | voice on inet within 3 s | PASS | 1.83 to 2.24 s |
-| S08 | 10% loss on mpls | voice on inet within 15 s, reason `sla_violation` | PASS | 3.96 to 4.98 s |
-| S09 | Voice returns only after the hold-down | back on mpls after 28 s and within 45 s | PASS | 35.96 to 36.98 s |
+| S08 | 10% loss on mpls | voice on inet within 15 s, reason `sla_violation` | PASS | 3.85 to 4.98 s |
+| S09 | Voice returns only after the hold-down | back on mpls after 28 s and within 45 s | PASS | 35.95 to 36.98 s |
 | S10 | Flapping link | at most 2 voice switches in 32 s | PASS | 1 switch |
 | S11 | Both paths out of SLA | best of the worst, still forwarding | PASS | |
 | S12 | Branch to branch follows both edges | hub moves br2 voice to inet, br1 stays on mpls | PASS | |
@@ -61,10 +61,10 @@ Core and break run on every push in lab-ci. The slow group runs every night. Bre
 | B05 | Rekey with PFS | no voice lost, child shows ECP_384 | PASS | |
 | B07 | PFS-only mismatch | first CHILD_SA up, rekey gets NO_PROPOSAL_CHOSEN | PASS | |
 | B01 | Revocation | br2 refused by IKE and the controller, br1 unaffected | PASS | |
-| B06 | Probes vs DPD | probes within 3 s, DPD after at least 100 s | PASS | probes 2.13 s, DPD 170.72 s |
-| L01 | Ten minutes of chaos | MOS 4.0 or better, no gap over 3 s | PASS | 0.63% loss, gap 2.08 s, MOS 4.36 |
+| B06 | Probes vs DPD | probes within 3 s, DPD after at least 100 s | PASS | probes 2.13 to 2.18 s, DPD 158.33 to 170.72 s |
+| L01 | Ten minutes of chaos | MOS 4.0 or better, no gap over 3 s | PASS | 0.63 to 0.68% loss, gap 2.08 to 2.1 s, MOS 4.36 |
 
-Core and break are from lab-ci run [48205950961](https://github.com/hanksqt/SD-WAN-Edge/actions/runs/48205950961) and my workstation; B06 and L01 from my workstation.
+Last result is lab-ci run [48208165442](https://github.com/hanksqt/SD-WAN-Edge/actions/runs/48208165442), all 22. Recorded ranges cover that run and my workstation runs.
 
 ## What each break scenario proves
 

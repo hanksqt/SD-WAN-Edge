@@ -116,7 +116,7 @@ br1's mpls carrier drops everything at t = 0 (scenario S07):
 | about 170 s | IKE finally notices through DPD (B06 measured 170.7 s). The agent never waited for it |
 | fault clears + 36 to 37 s | The lost probes age out of the 5 s window, mpls stays compliant for the 30 s hold-down, and voice moves back with reason `preempt_preferred` |
 
-A brownout (10% loss, scenario S08) is slower on purpose. The path is still up, so the agent needs three full rounds in a row over the SLA before it moves: 4.0 to 5.0 s measured. That's the hysteresis that keeps voice from bouncing between two bad paths.
+A brownout (10% loss, scenario S08) is slower on purpose. The path is still up, so the agent needs three full rounds in a row over the SLA before it moves: 3.9 to 5.0 s measured. That's the hysteresis that keeps voice from bouncing between two bad paths.
 
 ## Fail closed
 
